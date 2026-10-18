@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tumorsim</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface-0: #f4f4f1; --surface-1: #fcfcfb; --border: #e2e1dc;
+    --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #7a7974;
+    --grid: #ecebe6; --accent: #2a78d6; --accent-ink: #ffffff;
+    --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a;
+    --neutral-a: #c9ccd2; --neutral-b: #8b929c;
+    --lumen: #ecebe6; --stroma: #f6e3df; --vessel: #b3141d; --new-vessel: #7a0010;
+    --t-cell: #008300; --nk-cell: #6250d6;
+    --ok: #1baf7a; --warn: #eda100;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) {
+      color-scheme: dark;
+      --surface-0: #121211; --surface-1: #1a1a19; --border: #2e2e2c;
+      --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #8f8e86;
+      --grid: #2a2a28; --accent: #3987e5; --accent-ink: #ffffff;
+      --s1: #3987e5; --s2: #d95926; --s3: #199e70;
+      --neutral-a: #4a4d52; --neutral-b: #7d838c;
+      --lumen: #232322; --stroma: #3a2a28; --vessel: #e66767; --new-vessel: #ff9a9a;
+      --t-cell: #3ccf5a; --nk-cell: #9085e9;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --surface-0: #121211; --surface-1: #1a1a19; --border: #2e2e2c;
+    --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #8f8e86;
+    --grid: #2a2a28; --accent: #3987e5; --accent-ink: #ffffff;
+    --s1: #3987e5; --s2: #d95926; --s3: #199e70;
+    --neutral-a: #4a4d52; --neutral-b: #7d838c;
+    --lumen: #232322; --stroma: #3a2a28; --vessel: #e66767; --new-vessel: #ff9a9a;
+    --t-cell: #3ccf5a; --nk-cell: #9085e9;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface-0); color: var(--text-primary);
+         font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px;
+           padding: 12px 16px; background: var(--surface-1); border-bottom: 1px solid var(--border);
+           position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 16px; margin: 0 8px 0 0; }
+  .pill { font-size: 12px; padding: 2px 10px; border-radius: 99px; border: 1px solid var(--border);
+          color: var(--text-secondary); }
+  .pill.running { color: var(--accent-ink); background: var(--ok); border-color: transparent; }
+  .pill.stepping, .pill.building { color: #0b0b0b; background: var(--warn); border-color: transparent; }
+  .day { font-variant-numeric: tabular-nums; color: var(--text-secondary); min-width: 150px; }
+  button, select, input { font: inherit; color: var(--text-primary); }
+  button { border: 1px solid var(--border); background: var(--surface-1); border-radius: 8px;
+           padding: 6px 14px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--text-muted); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+  .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  select, input[type=number] { background: var(--surface-1); border: 1px solid var(--border);
+           border-radius: 8px; padding: 5px 8px; }
+  label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); }
+  main { display: grid; grid-template-columns: 260px minmax(0, 1fr) 340px; gap: 16px; padding: 16px; }
+  @media (max-width: 1200px) { main { grid-template-columns: 240px minmax(0, 1fr); }
+                               #side { grid-column: 1 / -1; } }
+  @media (max-width: 760px) { main { grid-template-columns: minmax(0, 1fr); } }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted);
+             margin: 0 0 10px; }
+  .field { display: grid; gap: 4px; margin-bottom: 12px; }
+  .field > span { font-size: 12px; color: var(--text-muted); }
+  .genes { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; }
+  .hint { font-size: 12px; color: var(--text-muted); margin: 6px 0 0; }
+  .views { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .views button { padding: 4px 10px; font-size: 13px; }
+  .views button[aria-pressed=true] { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+  .mapwrap { position: relative; }
+  canvas#map { width: 100%; display: block; image-rendering: pixelated; border-radius: 8px; cursor: crosshair; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; font-size: 12px; color: var(--text-secondary); }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -2px; }
+  .ramp { height: 10px; width: 160px; border-radius: 3px; display: inline-block; vertical-align: -1px; margin: 0 6px; }
+  .tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+         border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12);
+         min-width: 180px; display: none; z-index: 3; }
+  .tip b { color: var(--text-primary); }
+  .tip div { color: var(--text-secondary); }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .stat { background: var(--surface-0); border-radius: 8px; padding: 8px; }
+  .stat .v { font-size: 18px; font-variant-numeric: tabular-nums; }
+  .stat .k { font-size: 11px; color: var(--text-muted); }
+  ul.milestones { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+  ul.milestones li { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--grid); }
+  ul.milestones li.pending { color: var(--text-muted); }
+  .chart { margin-top: 12px; position: relative; }
+  .chart h3 { font-size: 12px; margin: 0 0 4px; color: var(--text-secondary); font-weight: 600; }
+  .chart canvas { width: 100%; height: 130px; display: block; }
+  .chart .clegend { font-size: 11px; color: var(--text-secondary); display: flex; gap: 10px; flex-wrap: wrap; }
+  .chart .clegend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 4px; vertical-align: 3px; }
+  .error { color: #e34948; font-size: 12px; min-height: 1em; }
+  #side .card + .card, aside .card + .card { margin-top: 16px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>tumorsim</h1>
+  <span id="status" class="pill">connecting…</span>
+  <span id="day" class="day">day –</span>
+  <div class="controls">
+    <button id="run" class="primary" aria-label="Run">▶ Run</button>
+    <button id="pause" aria-label="Pause">⏸ Pause</button>
+    <button id="step" aria-label="Step one day">⏭ Step 1 day</button>
+    <button id="reset" aria-label="Reset with current settings">⟲ Reset</button>
+    <label class="inline">speed
+      <select id="speed" aria-label="Simulated hours per update">
+        <option value="0.5">0.5 h / tick</option><option value="1">1 h / tick</option>
+        <option value="2" selected>2 h / tick</option><option value="6">6 h / tick</option>
+        <option value="12">12 h / tick</option>
+      </select>
+    </label>
+    <span id="pace" class="day" style="min-width:0"></span>
+  </div>
+  <span id="error" class="error" role="alert"></span>
+</header>
+
+<main>
+  <aside>
+    <div class="card">
+      <h2>Settings</h2>
+      <p class="hint" style="margin:0 0 10px">Applied when you press Reset.</p>
+      <div class="field"><span>Scenario</span>
+        <select id="scenario"><option value="sporadic">Sporadic</option>
+          <option value="fap">FAP (germline APC hit)</option><option value="lynch">Lynch (germline MLH1 hit)</option></select></div>
+      <div class="field"><span>Seed</span><input id="seed" type="number" min="0" step="1"></div>
+      <div class="field"><span>Processes</span>
+        <label class="inline"><input type="checkbox" id="mutation"> driver mutations</label>
+        <label class="inline"><input type="checkbox" id="angiogenesis"> angiogenesis</label>
+        <label class="inline"><input type="checkbox" id="immune"> immune system</label>
+      </div>
+      <div class="field"><span>Starting genotype of one crypt's stem cells</span>
+        <div class="genes" id="genes"></div>
+        <label class="inline" style="margin-top:6px">crypt <select id="crypt"></select></label>
+      </div>
+      <p class="hint">Tumour suppressors start with both alleles lost; KRAS and CD274 with one activating hit.</p>
+    </div>
+  </aside>
+
+  <section class="card">
+    <h2>Tissue</h2>
+    <div class="views" role="group" aria-label="Map view" id="views"></div>
+    <div class="views" role="group" aria-label="Overlays">
+      <label class="inline"><input type="checkbox" id="showVessels" checked> new vessels</label>
+      <label class="inline"><input type="checkbox" id="showImmune" checked> immune cells</label>
+    </div>
+    <div class="mapwrap">
+      <canvas id="map" aria-label="Tissue map"></canvas>
+      <div class="tip" id="tip"></div>
+    </div>
+    <div class="legend" id="legend"></div>
+  </section>
+
+  <div id="side">
+    <div class="card">
+      <h2>Now</h2>
+      <div class="stats" id="stats"></div>
+    </div>
+    <div class="card">
+      <h2>Milestones</h2>
+      <ul class="milestones" id="milestones"></ul>
+    </div>
+    <div class="card">
+      <h2>Over time</h2>
+      <div id="charts"></div>
+    </div>
+  </div>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const LUMEN = 0, EPI = 1, STROMA = 2, VESSEL = 3;
+const PHASES = ["G1", "S", "G2", "M"];
+const MILESTONES = ["APC-null cell", "APC-null crypt", "APC+KRAS cell", "adenoma", "carcinoma",
+                    "angiogenesis", "immune escape"];
+const VIEWS = [["stage", "Tumour stage"], ["phase", "Cell cycle"], ["o2", "O₂"],
+               ["vegf", "VEGF"], ["chemokine", "Chemokine"]];
+
+let S = null;              // static info
+let frame = null;          // latest state
+let series = {};           // accumulated time series
+let view = "stage";
+let busy = false;
+
+function decode(b64, Type) {
+  const bin = atob(b64), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Type(bytes.buffer);
+}
+function hex(c) { c = c.replace("#", ""); return [0, 2, 4].map(i => parseInt(c.slice(i, i + 2), 16)); }
+function mix(a, b, t) { return a.map((v, i) => Math.round(v + (b[i] - v) * t)); }
+
+// ---------------------------------------------------------------- API
+async function api(path, body) {
+  const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(body) } : {};
+  const res = await fetch(path, opts);
+  const data = await res.json();
+  if (!res.ok || data.ok === false) throw new Error(data.error || res.statusText);
+  return data;
+}
+async function control(action, extra = {}) {
+  $("error").textContent = "";
+  try { await api("/api/control", { action, ...extra }); }
+  catch (e) { $("error").textContent = e.message; }
+  if (action === "reset") { series = {}; frame = null; }
+  poll(true);
+}
+
+// ---------------------------------------------------------------- settings
+function buildSettings() {
+  const st = S.settings;
+  $("scenario").value = st.scenario; $("seed").value = st.seed;
+  for (const k of ["mutation", "angiogenesis", "immune"]) $(k).checked = st[k];
+  $("genes").innerHTML = S.genes.filter(g => g !== "RB1").map(g =>
+    `<label class="inline"><input type="checkbox" value="${g}" ${st.initial_genotype.includes(g) ? "checked" : ""}> ${g}</label>`).join("");
+  $("crypt").innerHTML = Array.from({ length: S.n_crypts }, (_, k) =>
+    `<option value="${k}" ${k === st.initial_crypt ? "selected" : ""}>${k + 1}</option>`).join("");
+  $("speed").value = String(st.hours_per_tick);
+}
+function settingsFromForm() {
+  return {
+    scenario: $("scenario").value, seed: parseInt($("seed").value || "1", 10),
+    mutation: $("mutation").checked, angiogenesis: $("angiogenesis").checked, immune: $("immune").checked,
+    initial_genotype: [...document.querySelectorAll("#genes input:checked")].map(x => x.value),
+    initial_crypt: parseInt($("crypt").value, 10),
+  };
+}
+
+// ---------------------------------------------------------------- map
+const map = $("map"), ctx = map.getContext("2d");
+let layers = null, img = null, off = null;
+
+function colours() {
+  return {
+    lumen: hex(css("--lumen")), stroma: hex(css("--stroma")), vessel: hex(css("--vessel")),
+    stage: [hex(css("--neutral-a")), hex(css("--neutral-b")), hex(css("--s1")), hex(css("--s2")),
+            hex(css("--s3")), hex(css("--s3"))],
+    phase: [hex(css("--neutral-b")), hex(css("--s1")), hex(css("--s2")), hex(css("--s3"))],
+    ramps: { o2: [hex("#e8f1fc"), hex("#0d3a73")], vegf: [hex("#fdeee6"), hex("#8a2c06")],
+             chemokine: [hex("#e2f6ee"), hex("#0b5a3d")] },
+  };
+}
+const RAMP_MAX = { o2: 40, vegf: 0.12, chemokine: 0.3 };
+
+function drawMap() {
+  if (!S || !frame) return;
+  const { nx, ny } = S;
+  const C = colours();
+  const types = S.typesArr;
+  if (!off) { off = document.createElement("canvas"); off.width = nx; off.height = ny;
+              img = off.getContext("2d").createImageData(nx, ny); }
+  const L = layers;
+  for (let i = 0; i < nx * ny; i++) {
+    let c;
+    const t = types[i];
+    if (view === "o2" || view === "vegf" || view === "chemokine") {
+      const v = Math.min(1, Math.max(0, L[view][i] / RAMP_MAX[view]));
+      c = mix(C.ramps[view][0], C.ramps[view][1], v);
+      if (t === VESSEL) c = C.vessel;
+    } else if (L.stage[i] >= 0) {
+      c = view === "phase" ? C.phase[L.phase[i]] : C.stage[L.stage[i]];
+    } else {
+      c = t === VESSEL ? C.vessel : t === STROMA || t === EPI ? C.stroma : C.lumen;
+    }
+    img.data.set([c[0], c[1], c[2], 255], i * 4);
+  }
+  off.getContext("2d").putImageData(img, 0, 0);
+
+  const w = map.clientWidth, h = Math.round(w * ny / nx), dpr = window.devicePixelRatio || 1;
+  if (map.width !== Math.round(w * dpr)) { map.width = Math.round(w * dpr); map.height = Math.round(h * dpr); }
+  map.style.height = h + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(off, 0, 0, w, h);
+  const sx = w / nx, sy = h / ny;
+
+  if (view === "stage") {                  // immune-evasive cells: secondary marker, not a 6th hue
+    ctx.fillStyle = css("--text-primary");
+    for (let i = 0; i < nx * ny; i++) if (L.stage[i] === 5) {
+      const r = Math.floor(i / nx), c = i % nx;
+      ctx.fillRect((c + 0.3) * sx, (r + 0.3) * sy, 0.4 * sx, 0.4 * sy);
+    }
+  }
+  if ($("showVessels").checked) {
+    for (const [r, c, p] of frame.vessels) {
+      ctx.strokeStyle = css("--new-vessel"); ctx.fillStyle = css("--new-vessel"); ctx.lineWidth = 1.2;
+      const x = (c + 0.18) * sx, y = (r + 0.18) * sy, s = 0.64 * sx;
+      p ? ctx.fillRect(x, y, s, s) : ctx.strokeRect(x, y, s, s);
+    }
+  }
+  if ($("showImmune").checked) {
+    for (const [r, c, k] of frame.immune) {
+      const x = (c + 0.5) * sx, y = (r + 0.5) * sy, s = 0.55 * sx;
+      ctx.beginPath();
+      if (k === 0) { ctx.moveTo(x, y - s); ctx.lineTo(x + s, y + s * 0.8); ctx.lineTo(x - s, y + s * 0.8); }
+      else { ctx.moveTo(x, y - s); ctx.lineTo(x + s, y); ctx.lineTo(x, y + s); ctx.lineTo(x - s, y); }
+      ctx.closePath();
+      ctx.fillStyle = css(k === 0 ? "--t-cell" : "--nk-cell"); ctx.fill();
+      ctx.strokeStyle = css("--surface-1"); ctx.lineWidth = 1; ctx.stroke();
+    }
+  }
+  drawLegend(C);
+}
+
+function swatch(rgb) { return `<i style="background:rgb(${rgb.join(",")})"></i>`; }
+function drawLegend(C) {
+  const counts = new Array(6).fill(0);
+  for (const s of layers.stage) if (s >= 0) counts[s]++;
+  let html = "";
+  if (view === "stage") {
+    html = S.stages.map((name, k) => k === 5
+      ? `<span><i style="background:rgb(${C.stage[4].join(",")});outline:3px solid ${css("--text-primary")};outline-offset:-6px"></i>${name} · marker on any stage · ${counts[k]}</span>`
+      : `<span>${swatch(C.stage[k])}${name} · ${counts[k]}</span>`).join("");
+  } else if (view === "phase") {
+    html = PHASES.map((p, k) => `<span>${swatch(C.phase[k])}${p}</span>`).join("");
+  } else {
+    const [a, b] = C.ramps[view];
+    const unit = view === "o2" ? " mmHg" : "";
+    html = `<span>0${unit}<span class="ramp" style="background:linear-gradient(90deg,rgb(${a}),rgb(${b}))"></span>≥ ${RAMP_MAX[view]}${unit}</span>`;
+  }
+  html += `<span>${swatch(hex(css("--vessel")))}capillary</span>`;
+  if ($("showVessels").checked) html += `<span>${swatch(hex(css("--new-vessel")))}new vessel (open = maturing)</span>`;
+  if ($("showImmune").checked) html += `<span><b style="color:${css("--t-cell")}">▲</b> CD8 T cell</span>
+    <span><b style="color:${css("--nk-cell")}">◆</b> NK cell</span>`;
+  $("legend").innerHTML = html;
+}
+
+function geneLabel(key) {
+  if (key <= 0) return "no driver loss";
+  return S.genes.filter((_, g) => key >> g & 1).join(" + ");
+}
+map.addEventListener("mousemove", (e) => {
+  if (!S || !frame) return;
+  const rect = map.getBoundingClientRect();
+  const c = Math.floor((e.clientX - rect.left) / rect.width * S.nx);
+  const r = Math.floor((e.clientY - rect.top) / rect.height * S.ny);
+  if (c < 0 || r < 0 || c >= S.nx || r >= S.ny) return hideTip();
+  const i = r * S.nx + c, L = layers, t = S.typesArr[i];
+  const site = ["gut / crypt lumen", "epithelial slot", "stroma", "capillary"][t];
+  let html = `<b>${(c * S.dx).toFixed(0)}, ${(r * S.dx).toFixed(0)} µm</b> · ${site}`;
+  if (L.key[i] >= 0) {
+    html += `<div>${S.stages[L.stage[i]]}</div><div>genotype: ${geneLabel(L.key[i])}</div>
+             <div>mutation burden: ${L.tmb[i]} · phase ${PHASES[L.phase[i]]}</div>
+             <div>${L.free[i] ? "off the epithelial layer" : "in the epithelial layer"}</div>`;
+  } else html += `<div>no cell</div>`;
+  html += `<div>O₂ ${L.o2[i].toFixed(1)} mmHg · VEGF ${L.vegf[i].toFixed(3)} · chemokine ${L.chemokine[i].toFixed(3)}</div>`;
+  const im = frame.immune.find(([rr, cc]) => rr === r && cc === c);
+  if (im) html += `<div>${im[2] === 0 ? "CD8 T cell" : "NK cell"} here</div>`;
+  const tip = $("tip");
+  tip.innerHTML = html; tip.style.display = "block";
+  const wrap = map.parentElement.getBoundingClientRect();
+  let x = e.clientX - wrap.left + 14, y = e.clientY - wrap.top + 14;
+  if (x + tip.offsetWidth > wrap.width) x -= tip.offsetWidth + 28;
+  if (y + tip.offsetHeight > wrap.height) y -= tip.offsetHeight + 28;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+});
+function hideTip() { $("tip").style.display = "none"; }
+map.addEventListener("mouseleave", hideTip);
+
+// ---------------------------------------------------------------- charts
+const CHARTS = [
+  { id: "tumour", title: "Tumour cells", series: [["dysplastic_cells", "transformed", "--s1"],
+      ["free_lumen", "off layer (lumen)", "--s2"], ["free_stroma", "in stroma", "--s3"]] },
+  { id: "immune", title: "Immune cells", series: [["t_cells", "CD8 T", "--s1"],
+      ["nk_cells", "NK", "--s2"], ["t_exhausted", "exhausted T", "--s3"]] },
+  { id: "kills", title: "Cumulative immune kills", series: [["killed", "kills", "--s1"]] },
+  { id: "vessels", title: "New vessel sites", series: [["new_vessel_sites", "sites", "--s1"]] },
+];
+function buildCharts() {
+  $("charts").innerHTML = CHARTS.map(ch => `<div class="chart" data-id="${ch.id}"><h3>${ch.title}</h3>
+    ${ch.series.length > 1 ? `<div class="clegend">${ch.series.map(([, n, c]) =>
+      `<span><i style="background:var(${c})"></i>${n}</span>`).join("")}</div>` : ""}
+    <canvas></canvas><div class="tip"></div></div>`).join("");
+  document.querySelectorAll(".chart").forEach(el => {
+    const cv = el.querySelector("canvas");
+    cv.addEventListener("mousemove", (e) => chartHover(el, e));
+    cv.addEventListener("mouseleave", () => { el.querySelector(".tip").style.display = "none"; el.hover = null; drawChart(el); });
+  });
+}
+function drawChart(el) {
+  const ch = CHARTS.find(c => c.id === el.dataset.id);
+  const cv = el.querySelector("canvas"), g = cv.getContext("2d");
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  const t = series.t || [];
+  if (t.length < 2) return;
+  const pad = { l: 40, r: 8, t: 6, b: 18 };
+  const x0 = t[0] / 24, x1 = t[t.length - 1] / 24;
+  let ymax = 1;
+  for (const [k] of ch.series) for (const v of series[k] || []) if (v != null && v > ymax) ymax = v;
+  ymax = niceMax(ymax);
+  const X = (d) => pad.l + (d - x0) / Math.max(x1 - x0, 1e-9) * (w - pad.l - pad.r);
+  const Y = (v) => h - pad.b - v / ymax * (h - pad.t - pad.b);
+  g.strokeStyle = css("--grid"); g.lineWidth = 1; g.fillStyle = css("--text-muted"); g.font = "10px system-ui";
+  for (let k = 0; k <= 2; k++) {
+    const v = ymax * k / 2, y = Y(v);
+    g.beginPath(); g.moveTo(pad.l, y); g.lineTo(w - pad.r, y); g.stroke();
+    g.textAlign = "right"; g.fillText(fmt(v), pad.l - 4, y + 3);
+  }
+  g.textAlign = "left"; g.fillText(`day ${x0.toFixed(0)}`, pad.l, h - 4);
+  g.textAlign = "right"; g.fillText(`day ${x1.toFixed(1)}`, w - pad.r, h - 4);
+  for (const [k, , col] of ch.series) {
+    const ys = series[k] || [];
+    g.strokeStyle = css(col); g.lineWidth = 2; g.beginPath();
+    let started = false;
+    const stride = Math.max(1, Math.floor(ys.length / (w * 1.5)));
+    for (let i = 0; i < ys.length; i += stride) {
+      if (ys[i] == null) continue;
+      const x = X(t[i] / 24), y = Y(ys[i]);
+      started ? g.lineTo(x, y) : g.moveTo(x, y); started = true;
+    }
+    g.stroke();
+  }
+  if (el.hover != null) {
+    const i = el.hover, x = X(t[i] / 24);
+    g.strokeStyle = css("--text-muted"); g.lineWidth = 1; g.beginPath(); g.moveTo(x, pad.t); g.lineTo(x, h - pad.b); g.stroke();
+    for (const [k, , col] of ch.series) {
+      const v = (series[k] || [])[i];
+      if (v == null) continue;
+      g.fillStyle = css(col); g.strokeStyle = css("--surface-1"); g.lineWidth = 2;
+      g.beginPath(); g.arc(x, Y(v), 4, 0, 7); g.fill(); g.stroke();
+    }
+  }
+}
+function chartHover(el, e) {
+  const t = series.t || [];
+  if (t.length < 2) return;
+  const cv = el.querySelector("canvas"), rect = cv.getBoundingClientRect();
+  const frac = Math.min(1, Math.max(0, (e.clientX - rect.left - 40) / (rect.width - 48)));
+  const d = t[0] / 24 + frac * (t[t.length - 1] - t[0]) / 24;
+  let i = 0; while (i < t.length - 1 && t[i + 1] / 24 <= d) i++;
+  el.hover = i; drawChart(el);
+  const ch = CHARTS.find(c => c.id === el.dataset.id), tip = el.querySelector(".tip");
+  tip.innerHTML = `<b>day ${(t[i] / 24).toFixed(1)}</b>` + ch.series.map(([k, n, col]) =>
+    `<div><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:var(${col});margin-right:6px"></i>${n}: ${fmt((series[k] || [])[i])}</div>`).join("");
+  tip.style.display = "block";
+  const x = e.clientX - rect.left;
+  tip.style.left = (x > rect.width / 2 ? x - tip.offsetWidth - 12 : x + 12) + "px";
+  tip.style.top = "24px";
+}
+function niceMax(v) { const p = Math.pow(10, Math.floor(Math.log10(v))); return Math.ceil(v / p * 2) / 2 * p; }
+function fmt(v) { return v == null ? "–" : Math.abs(v) >= 100 ? Math.round(v).toLocaleString() : (+v.toFixed(2)).toString(); }
+
+// ---------------------------------------------------------------- side panel
+function drawSide() {
+  const s = frame.stats;
+  const tiles = [["day", frame.day.toFixed(1)], ["epithelial cells", s.cells], ["transformed", s.dysplastic],
+                 ["off layer (lumen)", s.off_layer_lumen], ["in stroma", s.stroma], ["new vessel sites", s.new_vessels],
+                 ["CD8 T cells", s.t_cells], ["NK cells", s.nk_cells], ["immune kills", s.killed]];
+  $("stats").innerHTML = tiles.map(([k, v]) =>
+    `<div class="stat"><div class="v">${typeof v === "number" ? v.toLocaleString() : v}</div><div class="k">${k}</div></div>`).join("");
+  $("milestones").innerHTML = MILESTONES.map(m => m in frame.milestones
+    ? `<li><span>${m}</span><span>day ${frame.milestones[m].toFixed(1)}</span></li>`
+    : `<li class="pending"><span>${m}</span><span>–</span></li>`).join("");
+  document.querySelectorAll(".chart").forEach(drawChart);
+}
+
+function drawHeader() {
+  const st = frame.status;
+  $("status").textContent = st; $("status").className = `pill ${st}`;
+  $("day").textContent = `day ${frame.day.toFixed(2)}`;
+  $("pace").textContent = frame.wall_per_day ? `≈ ${frame.wall_per_day.toFixed(1)} s per simulated day` : "";
+  $("run").disabled = st === "running"; $("pause").disabled = st !== "running" && st !== "stepping";
+}
+
+// ---------------------------------------------------------------- polling
+async function poll(force = false) {
+  if (busy && !force) return;
+  busy = true;
+  try {
+    const n = (series.t || []).length;
+    frame = await api(`/api/state?since=${n}`);
+    if (frame.series_len < n) series = {};          // simulation was reset elsewhere
+    for (const [k, vals] of Object.entries(frame.series)) (series[k] ||= []).push(...vals);
+    layers = {};
+    const types = { key: Int16Array, stage: Int8Array, phase: Int8Array, tmb: Int32Array, free: Int8Array,
+                    o2: Float32Array, vegf: Float32Array, chemokine: Float32Array };
+    for (const [k, T] of Object.entries(types)) layers[k] = decode(frame.layers[k], T);
+    drawHeader(); drawMap(); drawSide();
+  } catch (e) {
+    $("status").textContent = "disconnected"; $("status").className = "pill";
+  } finally { busy = false; }
+}
+
+async function init() {
+  S = await api("/api/static");
+  S.typesArr = decode(S.types, Int8Array);
+  buildSettings(); buildCharts();
+  $("views").innerHTML = VIEWS.map(([k, n]) => `<button data-view="${k}" aria-pressed="${k === view}">${n}</button>`).join("");
+  $("views").addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    view = b.dataset.view;
+    document.querySelectorAll("#views button").forEach(x => x.setAttribute("aria-pressed", x === b));
+    drawMap();
+  });
+  $("run").onclick = () => control("run");
+  $("pause").onclick = () => control("pause");
+  $("step").onclick = () => control("step", { hours: 24 });
+  $("reset").onclick = () => control("reset", settingsFromForm());
+  $("speed").onchange = () => control("speed", { hours_per_tick: parseFloat($("speed").value) });
+  $("showVessels").onchange = drawMap; $("showImmune").onchange = drawMap;
+  window.addEventListener("resize", () => { drawMap(); drawSide(); });
+  await poll(true);
+  setInterval(poll, 500);
+}
+init().catch(e => { $("error").textContent = "Could not reach the simulation server: " + e.message; });
+</script>
+</body>
+</html>

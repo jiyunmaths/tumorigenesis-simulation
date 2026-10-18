@@ -1,0 +1,5 @@
+# Sensitivity: NK killing at 0.5 h^-1 (default 1.0).
+mutation:
+  mu: 0.0
+immune:
+  kill_rate_nk: 0.5

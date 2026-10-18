@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "tumorsim-gui",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "scripts.gui", "--port", "8765"],
+      "port": 8765
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+# NK cells only, at the same absolute recruitment and cap they have in the
+# both-effector arm (scaled by the 25 % NK share).
+mutation:
+  mu: 0.0
+immune:
+  t_cell_fraction: 0.0
+  recruit_rate: 0.25
+  max_cells: 100

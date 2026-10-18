@@ -1,0 +1,7 @@
+# Angiogenesis comparison baseline: no driver mutations, no immune system, no new vessels.
+mutation:
+  mu: 0.0
+angiogenesis:
+  enabled: false
+immune:
+  enabled: false

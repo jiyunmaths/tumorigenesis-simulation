@@ -1,0 +1,9 @@
+# CD8 T cells only, at the same absolute recruitment and cap they have in the
+# both-effector arm (recruit_rate and max_cells scaled by the 75 % T-cell share),
+# so this isolates removing NK cells rather than enlarging the CD8 pool.
+mutation:
+  mu: 0.0
+immune:
+  t_cell_fraction: 1.0
+  recruit_rate: 0.75
+  max_cells: 300

@@ -1,0 +1,5 @@
+# No new driver mutations (passengers still accumulate) and no immune system.
+mutation:
+  mu: 0.0
+immune:
+  enabled: false

@@ -1,0 +1,107 @@
+"""Quasi-steady reaction–diffusion fields on the tissue grid.
+
+Each field solves, in grid units (dx = 1),
+    ∇²c − a(x) c + κ(x) (c_blood − c) + s(x) = 0,
+with a = (dx / L)² set by a local diffusion length L, κ the capillary exchange
+coefficient, periodic boundaries in x and zero flux at the top and bottom.
+"""
+from __future__ import annotations
+
+import numpy as np
+import scipy.sparse as sp
+import scipy.sparse.linalg as spla
+
+from .config import FieldParams
+from .geometry import EPITHELIUM, LUMEN, VESSEL, Tissue
+
+
+def neg_laplacian(ny: int, nx: int) -> sp.csr_matrix:
+    """−∇² with periodic x and Neumann y (graph Laplacian of the grid)."""
+    idx = np.arange(ny * nx).reshape(ny, nx)
+    rows, cols = [], []
+    for nb in (np.roll(idx, 1, axis=1), np.roll(idx, -1, axis=1)):
+        rows.append(idx.ravel())
+        cols.append(nb.ravel())
+    rows += [idx[1:].ravel(), idx[:-1].ravel()]
+    cols += [idx[:-1].ravel(), idx[1:].ravel()]
+    r, c = np.concatenate(rows), np.concatenate(cols)
+    adj = sp.csr_matrix((np.ones(len(r)), (r, c)), shape=(ny * nx, ny * nx))
+    deg = np.asarray(adj.sum(axis=1)).ravel()
+    return (sp.diags(deg) - adj).tocsr()
+
+
+def solve_steady(lap: sp.csr_matrix, sink: np.ndarray, exchange: np.ndarray,
+                 c_blood: float, source: np.ndarray, guess: np.ndarray | None = None,
+                 rtol: float = 1e-10) -> np.ndarray:
+    """Solve the symmetric positive-definite system. With a guess (the previous field),
+    use Jacobi-preconditioned conjugate gradients; otherwise, or if CG fails, a direct
+    sparse solve."""
+    shape = sink.shape
+    a = (lap + sp.diags((sink + exchange).ravel())).tocsr()
+    b = (exchange * c_blood + source).ravel()
+    if guess is not None:
+        x, info = spla.cg(a, b, x0=guess.ravel(), rtol=rtol, maxiter=2000,
+                          M=sp.diags(1.0 / a.diagonal()))
+        if info == 0:
+            return x.reshape(shape)
+    return spla.spsolve(a.tocsc(), b).reshape(shape)
+
+
+class Microenvironment:
+    def __init__(self, tissue: Tissue, p: FieldParams):
+        self.tissue, self.p = tissue, p
+        self.lap = neg_laplacian(*tissue.shape)
+        self.lumen = tissue.types == LUMEN
+        self.exchange = np.where(tissue.types == VESSEL, p.vessel_exchange, 0.0)
+        self.o2 = np.full(tissue.shape, p.o2_blood)
+        self.glucose = np.full(tissue.shape, p.glucose_blood)
+        self.wnt = self._signal(tissue.wnt_source, p.wnt_length_um)
+        self.bmp = self._signal(tissue.bmp_source, p.bmp_length_um)
+        self.egf = self._signal(tissue.egf_source, p.egf_length_um)
+
+    def set_perfused(self, perfused: np.ndarray) -> None:
+        """Capillary sites that exchange O2 and glucose with blood (original + new)."""
+        self.exchange = np.where(perfused, self.p.vessel_exchange, 0.0)
+
+    def secreted(self, strength: np.ndarray, length_um: float,
+                 previous: np.ndarray | None = None) -> np.ndarray:
+        """Field secreted with per-site `strength` that diffuses and decays (decay length
+        `length_um`). Scaled so a large region secreting at strength 1 gives about 1."""
+        if not strength.any():
+            return np.zeros(self.tissue.shape)
+        a = self._a(length_um)
+        sink = np.full(self.tissue.shape, a)
+        return solve_steady(self.lap, sink, np.zeros_like(sink), 0.0, a * strength,
+                            guess=previous)
+
+    def vegf(self, occupied: np.ndarray, o2_threshold: float, length_um: float,
+             previous: np.ndarray | None = None) -> np.ndarray:
+        """VEGF from hypoxic cells: strength max(0, 1 − O2/threshold) at occupied sites."""
+        hypoxic = np.clip(1.0 - self.o2 / o2_threshold, 0.0, 1.0) * occupied
+        return self.secreted(hypoxic, length_um, previous)
+
+    def _a(self, length_um: float) -> float:
+        return (self.tissue.dx / length_um) ** 2
+
+    def _signal(self, source: np.ndarray, length_um: float) -> np.ndarray:
+        """Secreted ligand, normalised to a maximum of 1 over the epithelium.
+        A field with no source sites is identically zero."""
+        sink = np.full(self.tissue.shape, self._a(length_um))
+        c = solve_steady(self.lap, sink, np.zeros_like(sink), 0.0, source.astype(float))
+        epi_max = c[self.tissue.types == EPITHELIUM].max()
+        return c / epi_max if epi_max > 0 else np.zeros_like(c)
+
+    def update(self, occupied: np.ndarray) -> None:
+        """Re-solve O2 and glucose for the current cell layout."""
+        p = self.p
+        self.o2 = self._nutrient(occupied, p.o2_blood, p.o2_length_cell_um,
+                                 p.o2_length_stroma_um, p.o2_length_lumen_um, self.o2)
+        self.glucose = self._nutrient(occupied, p.glucose_blood, p.glucose_length_cell_um,
+                                      p.glucose_length_stroma_um, p.glucose_length_lumen_um,
+                                      self.glucose)
+
+    def _nutrient(self, occupied, c_blood, l_cell, l_stroma, l_lumen, previous) -> np.ndarray:
+        sink = np.where(self.lumen, self._a(l_lumen), self._a(l_stroma))
+        sink = np.where(occupied, self._a(l_cell), sink)
+        return solve_steady(self.lap, sink, self.exchange, c_blood, np.zeros(self.tissue.shape),
+                            guess=previous)

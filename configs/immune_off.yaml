@@ -1,0 +1,5 @@
+# No new driver mutations; no immune system. Baseline for immune comparisons.
+mutation:
+  mu: 0.0
+immune:
+  enabled: false

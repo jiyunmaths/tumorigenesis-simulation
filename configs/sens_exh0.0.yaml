@@ -1,0 +1,5 @@
+# Sensitivity: PD-L1 contact exhausts T cells at 0.0 h^-1 (default 0.1).
+mutation:
+  mu: 0.0
+immune:
+  exhaustion_pdl1_rate: 0.0

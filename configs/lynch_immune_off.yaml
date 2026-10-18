@@ -1,0 +1,3 @@
+# Stochastic evolution with the immune system switched off (counterfactual for immunoediting).
+immune:
+  enabled: false
