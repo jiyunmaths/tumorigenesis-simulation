@@ -37,7 +37,10 @@ def runs(root: Path, pattern: str) -> list[Path]:
 
 
 def at_day(a, key: str, day: float):
-    """Value of a recorded series at a given day, or None if the run ended earlier."""
+    """Value of a recorded series at a given day. None if the run ended earlier or the
+    series is absent (runs made before a series existed)."""
+    if key not in a:
+        return None
     t = a["t"] / 24
     if t[-1] + 1e-6 < day:
         return None
@@ -71,7 +74,8 @@ def summary(run: Path, day: float) -> dict | None:
     return dict(
         tumour=g("dysplastic_cells"),
         births=g("tumour_births"),                                     # tumour only
-        kills=(g("tumour_killed_by_T") or 0) + (g("tumour_killed_by_NK") or 0),
+        kills=None if g("tumour_killed_by_T") is None else
+              g("tumour_killed_by_T") + (g("tumour_killed_by_NK") or 0),
         kills_tissue=(g("killed_by_T") or 0) + (g("killed_by_NK") or 0),
         births_tissue=g("births"), tmb=g("tumour_tmb_mean"))
 
@@ -82,10 +86,15 @@ def factorial(day: float = 30) -> None:
     print(f"IMMUNE FACTORIAL — tumour cells at day {day:.0f}, median [min–max] over seeds")
     print("=" * 104)
     sample = next(iter(runs(FACT, "*")), None)
-    if sample:
-        info = json.loads((sample / "run.json").read_text())["run"]
+    if sample and (sample / "run.json").exists():
+        meta = json.loads((sample / "run.json").read_text())
+        info = meta.get("run", meta)          # older runs stored a flat metadata block
         print(f"(seeded burden = one per altered allele: {info['initial_tmb']} for "
-              f"{info['initial_genotype']}; no new driver mutations)\n")
+              f"{info['initial_genotype']}; no new driver mutations)")
+        if "run" not in meta:
+            print("NOTE: these runs predate full provenance capture; their run.json records\n"
+                  "      selected parameters only. The burden fix was already in place.")
+        print()
     print(f"{'genotype':<22}" + "".join(f"{ARM_LABEL[a]:>20}" for a in ARMS))
     for geno, label in GENOTYPES.items():
         by_arm = {a: [summary(r, day) for r in runs(FACT, f"{geno}__{a}__seed*")] for a in ARMS}

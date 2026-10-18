@@ -124,57 +124,71 @@ def angiogenesis_comparison() -> None:
 
 
 def immune_comparison() -> None:
-    """Tumour size with and without immunity for MSS / MSI tumours and the escape genotypes."""
-    runs = [("MSS (APC+KRAS+TP53+SMAD4)", "immune_MSS_off", "control_APC+KRAS+TP53+SMAD4_seed1"),
-            ("MSI (+MLH1)", "immune_MSI_off", "immune_MSI_on"),
-            ("MSI + B2M loss", None, "immune_MSI_B2M_on"),
-            ("MSI + PD-L1 gain", None, "immune_MSI_CD274_on")]
-    if not all((RUNS / r / "timeseries.npz").exists() for _, off, on in runs for r in (off, on) if r):
+    """Replicated immune factorial: tumour size per arm, and growth versus turnover.
+
+    Built from outputs/immune_factorial/ (4 seeds per cell), not from single runs.
+    """
+    fact = Path("outputs/immune_factorial")
+    msi = "APC+KRAS+TP53+SMAD4+MLH1"
+    genos = [("APC+KRAS+TP53+SMAD4", "MSS (4 drivers)"), (msi, "MSI (+MLH1)"),
+             (f"{msi}+B2M", "MSI + B2M loss"), (f"{msi}+CD274", "MSI + PD-L1 gain")]
+    arms = [("off", "immune off", "#8b929c"), ("cd8", "CD8 only", "#2a78d6"),
+            ("nk", "NK only", "#eb6834"), ("both", "CD8 + NK", "#1baf7a")]
+
+    def series(geno, arm, key):
+        vals = []
+        for run in sorted(fact.glob(f"{geno}__{arm}__seed*")):
+            if (run / "timeseries.npz").exists():
+                a = np.load(run / "timeseries.npz")
+                v = a[key][-1]
+                vals.append(float(np.sum(v)) if np.ndim(v) else float(v))
+        return vals
+
+    if not series(genos[0][0], "off", "dysplastic_cells"):
         return
-    fig, axes = plt.subplots(1, 2, figsize=(13, 3.8), constrained_layout=True)
+    fig, axes = plt.subplots(1, 2, figsize=(14, 4.4), constrained_layout=True)
+
     ax = axes[0]
-    labels, on_vals, off_vals = [], [], []
-    for label, off, on in runs:
-        labels.append(label)
-        on_vals.append(np.load(RUNS / on / "timeseries.npz")["mutant_cells"][-1])
-        off_vals.append(np.load(RUNS / off / "timeseries.npz")["mutant_cells"][-1] if off else np.nan)
-    y = np.arange(len(labels))[::-1]
-    ax.barh(y + 0.2, off_vals, height=0.36, color="#eb6834", label="immune off")
-    ax.barh(y - 0.2, on_vals, height=0.36, color=MARK, label="immune on")
-    for yy, v_on, v_off in zip(y, on_vals, off_vals):
-        ax.text(v_on + 30, yy - 0.2, f"{v_on:,}", va="center", fontsize=8.5, color=MUTED)
-        if not np.isnan(v_off):
-            ax.text(v_off + 30, yy + 0.2, f"{int(v_off):,}", va="center", fontsize=8.5, color=MUTED)
-    ax.set_yticks(y, labels)
-    ax.set_title("Tumour cells at day 40", fontsize=10.5, color=INK, loc="left", pad=22)
-    ax.legend(fontsize=8.5, frameon=False, loc="lower left", bbox_to_anchor=(0, 1.0), ncol=2,
+    y = np.arange(len(genos))[::-1]
+    h = 0.2
+    for n, (arm, label, colour) in enumerate(arms):
+        offs = (1.5 - n) * h
+        meds, lo, hi = [], [], []
+        for geno, _ in genos:
+            v = series(geno, arm, "dysplastic_cells")
+            meds.append(np.median(v) if v else np.nan)
+            lo.append(np.median(v) - min(v) if v else 0)
+            hi.append(max(v) - np.median(v) if v else 0)
+        ax.barh(y + offs, meds, height=h * 0.92, color=colour, label=label,
+                xerr=[lo, hi], error_kw=dict(ecolor=MUTED, lw=0.9, capsize=2))
+    ax.set_yticks(y, [label for _, label in genos])
+    ax.set_title("Tumour cells at day 30 (median, range over 4 seeds)", fontsize=10.5,
+                 color=INK, loc="left", pad=22)
+    ax.legend(fontsize=8.5, frameon=False, loc="lower left", bbox_to_anchor=(0, 1.0), ncol=4,
               borderaxespad=0.2)
+
     ax = axes[1]
-    # categorical slots validated with the dataviz palette checker (contrast WARN → labels)
-    colours = ("#1baf7a", "#6250d6", "#e87ba4", "#eda100")
-    ends = []
-    for (label, _, on), colour in zip(runs, colours):
-        a = np.load(RUNS / on / "timeseries.npz")
-        kills = a["killed_by_T"].sum(axis=1) + a["killed_by_NK"].sum(axis=1)
-        ax.plot(a["t"] / 24, kills, lw=2, color=colour, label=label)
-        ends.append((a["t"][-1] / 24, kills[-1], label.split(" (")[0]))
-    ends.sort(key=lambda e: e[1])
-    last_y = -np.inf
-    span = max(e[1] for e in ends) or 1
-    for x, yv, text in ends:                      # direct labels, nudged apart
-        yv = max(yv, last_y + 0.06 * span)
-        ax.text(x + 0.6, yv, text, fontsize=8, color=MUTED, va="center")
-        last_y = yv
-    ax.set_xlim(0, 52)
-    ax.set_title("Cumulative immune kills (immune on)", fontsize=10.5, color=INK, loc="left")
-    ax.set_xlabel("day", fontsize=9, color=MUTED)
-    ax.legend(fontsize=8.5, frameon=False)
-    for ax in axes:
+    for geno, label in genos[:2]:
+        for arm, arm_label, colour in (("off", "immune off", "#8b929c"), ("cd8", "CD8 only", "#2a78d6")):
+            births = series(geno, arm, "tumour_births")
+            tumour = series(geno, arm, "dysplastic_cells")
+            if not births:
+                continue
+            marker = "o" if label.startswith("MSS") else "s"
+            ax.scatter(births, tumour, s=54, marker=marker, facecolor=colour,
+                       edgecolor="white", lw=1.1, zorder=3,
+                       label=f"{label.split(' ')[0]}, {arm_label}")
+    ax.set_xlabel("tumour-cell births over 30 days", fontsize=9, color=MUTED)
+    ax.set_ylabel("tumour cells at day 30", fontsize=9, color=MUTED)
+    ax.set_title("Growth control vs turnover (tumour-only events)", fontsize=10.5,
+                 color=INK, loc="left")
+    ax.legend(fontsize=8, frameon=False)
+    for a in axes:
         for side in ("top", "right"):
-            ax.spines[side].set_visible(False)
+            a.spines[side].set_visible(False)
         for side in ("left", "bottom"):
-            ax.spines[side].set_color(GRID)
-        ax.tick_params(colors=MUTED, labelsize=9)
+            a.spines[side].set_color(GRID)
+        a.tick_params(colors=MUTED, labelsize=9)
     fig.savefig(OUT / "results_immune.png", dpi=150, bbox_inches="tight")
     plt.close(fig)
 
