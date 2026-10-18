@@ -202,7 +202,7 @@ There are 78 automated tests (`python -m pytest`). They cover:
 > biological rate, which raises mutation supply *relative to* selection, cell turnover and
 > immune killing. It does not simply rescale the clock: regimes where mutations are rare and
 > selection has time to act between them are not represented. Absolute days are therefore
-> meaningless, and even the balance between drift and selection differs from the real
+> meaningless, and even the balance between mutation supply and selection differs from the real
 > tissue.
 
 ### 1. Normal tissue stays in homeostasis (no mutations, 35 days, 8 crypts)
@@ -333,23 +333,32 @@ The conclusions survive, but the magnitudes shift: CD8-only control of the MSI t
 overstated by the unmatched arm (173 unmatched, 279 matched, 238 with both), because that arm
 had 1.33× the CD8 recruitment.
 
-**Sensitivity.** The ranking of the two escape routes is a parameter choice, not a result:
+**Sensitivity (exploratory).** Each alternative parameter value was run with **two seeds**,
+so these sweeps show how much a conclusion depends on a parameter, not effect sizes. Values
+are tumour cells at day 30 with both effectors; per-seed values are given where n = 2.
 
-| MSI + PD-L1 gain, both effectors | Tumour at day 30 |
-|---|---|
-| Immune off | 1,936 |
-| Default (PD-L1 exhaustion 0.1 h⁻¹) | 1,760 (−9 %) |
-| **PD-L1 exhaustion switched off** | **423 (−78 %)** |
-| PD-L1 exhaustion 0.2 h⁻¹ | 1,806 (−7 %) |
+| Condition | Tumour at day 30 | vs immune off |
+|---|---|---|
+| MSI + PD-L1 gain, immune off (4 seeds) | 1,936 [1,875–2,023] | |
+| MSI + PD-L1 gain, default exhaustion 0.1 h⁻¹ (4 seeds) | 1,760 [1,632–1,816] | −9 % |
+| MSI + PD-L1 gain, **exhaustion switched off** | **445, 401** | −78 % |
+| MSI + PD-L1 gain, exhaustion 0.2 h⁻¹ | 1,908, 1,705 | −7 % |
+| MSI + B2M loss, default (4 seeds) | 156 [77–247] | −92 % |
 
-PD-L1 only beats B2M loss because of the exhaustion rule — which needs no antigen
-recognition and never recovers, the least defensible part of the immune model. Remove it and
-the PD-L1 tumour is strongly controlled. The B2M route, by contrast, depends on NK strength
-in the expected direction but is controlled across the whole range tested (−70 % at
-0.25 h⁻¹, −92 % at 1.0, −94 % at 2.0), and PD-L1 is insensitive to NK strength because those
-cells keep MHC-I.
+**Exhaustion strongly amplifies PD-L1-mediated escape, but it does not set the ranking on
+its own.** Switching it off cuts the PD-L1 tumour from about 1,760 to about 420 cells. Even
+then, the PD-L1 tumours (445 and 401) stay larger than every B2M-loss run (77–247; 77 and
+147 for the same seed labels). Two other rules favour PD-L1 and could explain the remaining
+gap: PD-L1 directly blocks 80 % of T-cell killing (`pdl1_block`), and NK cells attack
+MHC-I-negative cells but not PD-L1⁺ cells, which keep MHC-I. Which of these determines the
+ranking has not been separated. That would need controlled comparisons, such as varying
+`pdl1_block`, or B2M loss with NK killing switched off. Exhaustion is still the least
+defensible rule in the immune model (it needs no antigen recognition and never recovers),
+so the size of PD-L1's advantage depends on it. The B2M route depends on NK strength in the
+expected direction but is controlled across the range tested (−70 % at 0.25 h⁻¹, −92 % at
+1.0, −94 % at 2.0). PD-L1 tumours do not respond to NK strength, because they keep MHC-I.
 
-### 6. Immunoediting: the test is saturated, so it cannot answer the question
+### 6. Immunoediting: these frequency comparisons do not isolate selection
 
 Earlier I claimed immune pressure selected the escape genotypes in invading clones. The
 counterfactual — the same Lynch scenario with immunity **off** — shows that claim was not
@@ -363,17 +372,24 @@ MHC-I loss among dysplastic cells, median [min–max] over 5 seeds:
 | Immunity on | 29 % [0–96] | 38 % [0–85] | 53 % [6–90] | 77 % [17–97] |
 | Immunity off | 17 % [0–96] | 21 % [0–98] | 83 % [74–98] | **98 % [92–99]** |
 
-**The experiment is saturated.** MHC-I loss reaches 92–99 % in *all five* immunity-off runs.
-At the default rates an MLH1-null lineage loses both B2M alleles with probability 43 % after
-10 divisions and 79 % after 20, with no selection at all. When escape is nearly certain by
-drift, no comparison of its frequency can detect selection on top — the same reason high
-mutation burden obscures selection signals in real sequencing data (Zapata et al., 2023).
+**Late frequencies are near fixation without immunity.** MHC-I loss reaches 92–99 % by
+day 120 in all five immunity-off runs. At the default rates an MLH1-null lineage loses both
+B2M alleles with probability 43 % after 10 divisions and 79 % after 20, from mutation supply
+alone, with no selection. Near fixation, the late endpoint has no room to show *additional
+positive enrichment* under immunity. Earlier time points are mostly not saturated (medians
+17–21 % at days 30–60 without immunity, although single runs range from 0 to 98 %), and
+depletion under immunity could still be studied. High mutation rates can likewise mask weak negative selection in tumour
+sequencing data (Zapata et al., 2023).
 
-So the correct statement is **not** "mutation supply explains it and selection contributes
-nothing". It is that **this design cannot distinguish the two**, and my earlier evidence
-(escape preceding invasion, dominating invading cells) was equally consistent with the null.
-A real test needs a mutation rate low enough that escape is not almost guaranteed; that is a
-separate experiment, not a reinterpretation of this one.
+However, these comparisons also differ between arms in mutation supply, division history
+and population composition: immunity shrinks the tumour and changes which lineages divide.
+So **the current frequency comparisons do not isolate selection from mutation and
+demographic differences.** My earlier evidence (escape preceding invasion, dominating
+invading cells) is consistent with selection and with these other explanations. Two designs
+could separate them: a lower mutation rate, so escape is not almost guaranteed from
+supply alone; or competition between pre-existing clones (escape-positive and
+escape-negative) with further driver mutation switched off, so frequencies change only by
+differential survival and division.
 
 **What the counterfactual does establish** is that immunity restrains these tumours:
 
@@ -383,10 +399,26 @@ separate experiment, not a reinterpretation of this one.
 | Tumour-cell births | 13,378 [6,881–37,611] | 34,517 [13,805–63,969] |
 | Immune kills of tumour cells | 9,449 [2,920–14,516] | 0 |
 | Seeds reaching carcinoma | 3/5 (95 % CI 15–95 %) | 5/5 (95 % CI 48–100 %) |
+| Kaplan–Meier median time to carcinoma | 66.3 d | 70.9 d |
+| Restricted mean carcinoma-free time to day 120 | 82.2 d | 62.0 d |
+| Median day, progressing runs only | 54.1 d (n = 3) | 70.9 d (n = 5) |
 
-The roughly eightfold difference in tumour size is consistent across seeds. The difference in
-carcinoma incidence is **not** established: with 5 seeds the exact intervals (15–95 % and
-48–100 %) overlap almost entirely.
+Runs without carcinoma are censored at day 120. The last row drops the two immune-on runs
+that never progressed, which makes immunity look as if it *speeds* progression. It is shown
+only to make that bias visible. The censoring-aware summaries point the other way.
+
+Formal comparisons (exact, two-sided, 5 runs per arm; from `analyse_immune`):
+
+- **Tumour size:** smaller with immunity in every seed label, so the direction is
+  consistent. The magnitude is not: the ratio of medians is 8.6×, but per-seed-label ratios
+  range from 1.4× to 16.4× (Mann–Whitney p = 0.032). Seed labels do not pair runs across
+  arms, so the ratios show spread, not matched effects.
+- **Carcinoma incidence:** 3/5 vs 5/5, Fisher exact p = 0.44. Not established.
+- **Carcinoma-free time:** +20 d restricted mean with immunity, permutation p = 0.29. Not
+  established.
+
+With five runs per arm only large differences can reach significance, so these
+non-significant results are not evidence of no effect.
 
 **Observations so far**
 1. **Each step needs its own hit, and the steps compose.** APC loss alone gives a
@@ -400,19 +432,21 @@ carcinoma incidence is **not** established: with 5 seeds the exact intervals (15
    Both burdens are controlled, but differently: the low-burden tumour is cut by about
    60 % while its births *rise* (churn), the high-burden one by about 90 % with births
    falling (suppression). Final size alone would have conflated the two.
-3. **The two escape routes fail and succeed against different effectors, and the ranking
-   between them is a parameter choice.** B2M loss evades T cells but is punished by NK
-   cells; PD-L1 gain evades both. The sensitivity sweep shows why that ranking should not
-   be read as a result: switching off PD-L1-driven exhaustion alone turns the PD-L1 tumour
-   from −9 % to −78 %, so "PD-L1 is the better route" rests entirely on an exhaustion rule
-   that has no recovery and needs no antigen recognition — the least defensible part of
-   the immune model.
-4. **The immunoediting question is still open, because the test saturates.** Escape
-   genotypes reach 92–99 % with immunity switched off, so their dominance in invading
-   clones is uninformative about selection (§6). Immunity does cut tumour size about
-   eightfold; the apparent drop in carcinoma incidence (3/5 vs 5/5) is within sampling
-   error. Answering the selection question needs a lower mutation rate, not more seeds at
-   this one.
+3. **The two escape routes fail and succeed against different effectors.** B2M loss evades
+   T cells but is punished by NK cells; PD-L1 gain largely evades both. PD-L1-driven
+   exhaustion strongly amplifies the PD-L1 route: switching it off moves the PD-L1 tumour
+   from −9 % to −78 %. It does not reverse the ranking, though: without exhaustion the
+   PD-L1 tumours (two exploratory seeds) are still larger than every B2M-loss run.
+   Separating the other contributors (direct PD-L1 blocking, NK sparing of MHC-I⁺ cells)
+   needs controlled comparisons that have not been run.
+4. **The immunoediting question is still open.** The frequency comparisons do not isolate
+   selection from mutation supply and demographic differences between arms, and MHC-I loss
+   is near fixation by day 120 even without immunity (§6). Immunity does make tumours
+   smaller in every seed label (ratio of medians 8.6×, per-seed-label 1.4–16.4×,
+   Mann–Whitney p = 0.03). The differences in carcinoma incidence (3/5 vs 5/5, p = 0.44)
+   and carcinoma-free time (p = 0.29) are not established. A lower mutation rate, or
+   competition between pre-existing clones with further mutation switched off, could
+   address selection.
 5. **Germline hits shift the route.** FAP converts crypts to APC⁻/⁻ in every run (median
    day 14), yet reaches adenoma in only 1/5 and carcinoma in 0/5 by day 120, while Lynch
    reaches carcinoma in 3/5. No sporadic run formed a tumour. Whether the FAP stall is
@@ -450,12 +484,19 @@ carcinoma incidence is **not** established: with 5 seeds the exact intervals (15
 - **Calibrated, not fitted:** the proliferation profile, anoikis and contact-inhibition
   parameters were tuned to give qualitatively correct behaviour. They have not been fitted
   to data.
-- **Replication is modest:** 4–5 seeds per arm. Differences smaller than the seed-to-seed
-  spread quoted in each table should not be read as real, and incidence differences out of
-  5 runs carry 95 % intervals roughly 50 points wide.
-- **The mutation rate saturates some questions.** At μ = 10⁻³ an MLH1-null lineage loses
-  B2M almost certainly within 20 divisions, so experiments about selection *for* escape
-  cannot work at this rate (§6). Lowering μ would need proportionally longer runs.
+- **Replication is modest:** 4 seeds per arm in the immune factorial and matched controls,
+  5 in the immunoediting counterfactual, and only **2 per condition in the sensitivity
+  sweeps**, which are exploratory. Differences smaller than the seed-to-seed spread quoted
+  in each table should not be read as real. Incidence out of 5 runs carries 95 % intervals
+  roughly 50 points wide, and arms are compared with exact tests, not by whether intervals
+  overlap.
+- **The mutation rate limits some questions.** At μ = 10⁻³ an MLH1-null lineage loses B2M
+  with probability 79 % within 20 divisions. Late escape frequencies are therefore near
+  fixation even without immunity, which leaves no room to show further positive enrichment.
+  Earlier time points and depletion under immunity are less affected, but mutation supply
+  and demography still confound frequency comparisons (§6). Lower μ (with proportionally
+  longer runs) or clone-competition experiments without further mutation are possible
+  fixes.
 
 ## Roadmap
 
@@ -509,8 +550,10 @@ python -m scripts.analyse_immune
 Each run writes `run.json` with the fully resolved configuration (not a path to a mutable
 YAML file), the command line, the environment and the git revision, so a result can always
 be traced to the code and parameters that produced it. Every result reported above was
-produced at revision `d253968`, and `tumorsim/` has not changed since that commit — later
-commits touch only the analysis and figure scripts, which do not affect simulation output.
+produced at revision `d253968`. `tumorsim/` has since been generalised to 3D, and a
+bit-exact regression test (`tests/test_regression_2d.py`) checks that the 2D simulation
+output is unchanged by that work; other later commits touch only analysis and figure
+scripts.
 Runs made before a fix are archived rather than deleted, with a note saying why they are
 superseded (see `outputs/archive_burden0/`).
 
