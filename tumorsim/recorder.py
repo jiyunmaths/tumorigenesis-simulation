@@ -76,7 +76,7 @@ class Recorder:
         self._append("mutant_cells", int((keys > 0).sum()))
         dysplastic = genotype.dysplastic(pop.alleles[idx])
         self._append("dysplastic_cells", int(dysplastic.sum()))
-        site = sim.tissue.types[pop.row[idx], pop.col[idx]]
+        site = sim.tissue.types[pop.coords(idx)]
         free = pop.slot[idx] < 0
         self._append("free_lumen", int((free & (site == LUMEN)).sum()))
         self._append("free_stroma", int((free & (site == STROMA)).sum()))
@@ -89,7 +89,7 @@ class Recorder:
         self._append("tips", len(sim.vasc.tips))
         self._append("vegf_max", float(sim.vasc.vegf.max()))
         tumour = free & dysplastic
-        o2_cells = sim.micro.o2[pop.row[idx], pop.col[idx]]
+        o2_cells = sim.micro.o2[pop.coords(idx)]
         self._append("o2_off_layer_mean", float(o2_cells[tumour].mean()) if tumour.any() else np.nan)
         for key, n in sim.immune.counts().items():
             self._append(key, n)
@@ -116,7 +116,7 @@ class Recorder:
         sim, pop, esc = self.sim, self.sim.pop, self.sim.cfg.escape
         idx = pop.live()
         keys = genotype.genotype_key(pop.alleles[idx])
-        site = sim.tissue.types[pop.row[idx], pop.col[idx]]
+        site = sim.tissue.types[pop.coords(idx)]
         free = pop.slot[idx] < 0
         apc = 1 << genotype.GENE_INDEX["APC"]
         kras = 1 << genotype.GENE_INDEX["KRAS"]
@@ -153,8 +153,8 @@ class Recorder:
                     sim.milestones[name] = start     # onset of the sustained period
 
     def _immune_positions(self) -> np.ndarray:
-        """(n, 3) array of row, col, kind (0 = CD8 T, 1 = NK) for live immune cells."""
-        return _immune_rows(self.sim.immune)
+        """(n, ndim + 1) array of coordinates and kind (0 = CD8 T, 1 = NK)."""
+        return self.sim.immune.positions()
 
     def _evasive_cells(self, idx, keys) -> int:
         """Dysplastic cells that have lost MHC-I (B2M) or gained PD-L1 (CD274)."""
@@ -167,17 +167,17 @@ class Recorder:
     def snapshot(self) -> dict:
         sim, pop = self.sim, self.sim.pop
         idx = pop.live()
-        r, c = pop.row[idx], pop.col[idx]
+        at = pop.coords(idx)
         clone = np.full(sim.tissue.shape, -1, dtype=np.int64)
         phase = np.full(sim.tissue.shape, -1, dtype=np.int8)
         hits = np.full(sim.tissue.shape, -1, dtype=np.int8)
-        clone[r, c] = pop.clone[idx]
-        phase[r, c] = pop.phase[idx]
-        hits[r, c] = genotype.driver_hits(pop.alleles[idx])
+        clone[at] = pop.clone[idx]
+        phase[at] = pop.phase[idx]
+        hits[at] = genotype.driver_hits(pop.alleles[idx])
         key = np.full(sim.tissue.shape, -1, dtype=np.int64)
-        key[r, c] = genotype.genotype_key(pop.alleles[idx])
+        key[at] = genotype.genotype_key(pop.alleles[idx])
         free = np.zeros(sim.tissue.shape, dtype=bool)
-        free[r, c] = pop.slot[idx] < 0
+        free[at] = pop.slot[idx] < 0
         return dict(t=sim.t, clone=clone, phase=phase, hits=hits, genotype=key, free=free,
                     new_vessels=sim.vasc.new_vessels(), perfused=sim.vasc.perfused(sim.t),
                     vegf=sim.vasc.vegf.copy(), chemokine=sim.immune.chemokine.copy(),
@@ -195,11 +195,3 @@ class Recorder:
     def labelling_index(self) -> np.ndarray:
         with np.errstate(invalid="ignore", divide="ignore"):
             return self.profile_cycling / self.profile_total
-
-
-def _immune_rows(immune) -> np.ndarray:
-    idx = immune.live()
-    if not len(idx):
-        return np.zeros((0, 3), dtype=int)
-    return np.column_stack([np.asarray(immune.row)[idx], np.asarray(immune.col)[idx],
-                            np.asarray(immune.kind)[idx]])

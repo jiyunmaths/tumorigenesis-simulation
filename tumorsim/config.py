@@ -8,8 +8,9 @@ import yaml
 
 @dataclass
 class GeometryParams:
+    dim: int = 2                 # 2 = longitudinal section, 3 = voxel tissue patch
     dx_um: float = 10.0
-    n_crypts: int = 8
+    n_crypts: int = 8            # 2D: crypts along the section
     crypt_pitch: int = 12        # sites between neighbouring crypt centres (even)
     lumen_half_width: int = 1    # crypt lumen is 2*hw+1 sites wide
     crypt_depth: int = 40        # rows from the surface row to the base row
@@ -18,6 +19,10 @@ class GeometryParams:
     vessel_spacing: int = 8      # rows between pericryptal capillaries
     wnt_source_radius: int = 2   # stroma sites within this distance of the base secrete Wnt
     bmp_source_rows: int = 12    # intercrypt stroma rows below the surface that secrete BMP
+    # 3D only
+    grid_crypts: int = 3         # crypts per side of the square patch (3 → 3 × 3)
+    lumen_radius: float = 1.5    # crypt lumen = sites closer than this to the crypt axis
+    lateral_division: float = 0.25   # chance a wall daughter goes sideways, not up
 
 
 @dataclass

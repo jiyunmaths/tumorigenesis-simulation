@@ -85,7 +85,7 @@ def test_t_cell_kills_an_immunogenic_neighbour_and_tires():
     sim.pop.alleles[target, G["APC"]] = True
     sim.pop.tmb[target] = 1000
     r, c = sim.pop.row[target], sim.pop.col[target]
-    t = sim.immune._add(T_CELL, int(r), int(c) + 1, 0.0)
+    t = sim.immune._add(T_CELL, (int(r), int(c) + 1), 0.0)
     for _ in range(200):
         if not sim.pop.alive[target]:
             break

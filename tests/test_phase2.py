@@ -20,7 +20,7 @@ def _sim(mu=0.0, **escape):
 
 def _add_free(sim, r, c, alleles=None):
     alleles = genotype.wild_type(1)[0] if alleles is None else alleles
-    i = sim.pop.add(r, c, 0, -1, ic.quiescent_state(1)[0], alleles, sim.t)
+    i = sim.pop.add((r, c), 0, -1, ic.quiescent_state(1)[0], alleles, sim.t)
     sim.grid[r, c] = i
     return i
 
@@ -122,11 +122,11 @@ def test_only_smad4_tp53_double_loss_can_enter_stroma():
     c = 2
     assert sim.tissue.types[r, c] == STROMA
     i = _add_free(sim, r, c)
-    assert sim._find_space(r, c, sim._can_invade(i)) is None
+    assert sim._find_space((r, c), sim._can_invade(i)) is None
     sim.pop.alleles[i, G["SMAD4"]] = True
-    assert sim._find_space(r, c, sim._can_invade(i)) is None   # SMAD4 alone is not enough
+    assert sim._find_space((r, c), sim._can_invade(i)) is None   # SMAD4 alone is not enough
     sim.pop.alleles[i, G["TP53"]] = True
-    path = sim._find_space(r, c, sim._can_invade(i))
+    path = sim._find_space((r, c), sim._can_invade(i))
     assert path is not None and sim.tissue.types[path[-1]] == STROMA
 
 

@@ -18,7 +18,8 @@ class CellPopulation:
     """
 
     _FIELDS = {
-        "alive": (bool, ()), "row": (np.int32, ()), "col": (np.int32, ()),
+        # position as (vertical, y, x); 2D sections leave y at 0 and index (vertical, x)
+        "alive": (bool, ()), "pos": (np.int32, (3,)),
         "crypt": (np.int32, ()), "slot": (np.int32, ()),
         "phase": (np.int8, ()), "timer": (float, ()), "g1_time": (float, ()),
         "damage": (float, ()), "x": (float, (NV,)),
@@ -32,11 +33,36 @@ class CellPopulation:
         "escape_time": (float, ()), "invasive_time": (float, ()),
     }
 
-    def __init__(self, capacity: int = 1024):
+    def __init__(self, capacity: int = 1024, ndim: int = 2):
         self.n = 0                     # used entries (alive or dead)
         self.next_uid = 0
+        self.ndim = ndim
+        self.axes = (0, 2) if ndim == 2 else (0, 1, 2)   # pos columns used for indexing
         for name, (dtype, shape) in self._FIELDS.items():
             setattr(self, name, np.zeros((capacity,) + shape, dtype=dtype))
+
+    # ---------------------------------------------------------------- positions
+    @property
+    def row(self) -> np.ndarray:
+        """Vertical coordinate (a view: assigning into it moves the cell)."""
+        return self.pos[:, 0]
+
+    @property
+    def col(self) -> np.ndarray:
+        """Horizontal x coordinate (a view)."""
+        return self.pos[:, 2]
+
+    def coords(self, idx: np.ndarray) -> tuple:
+        """Index tuple for grids of the tissue's shape, for many cells at once."""
+        return tuple(self.pos[idx, a] for a in self.axes)
+
+    def site(self, i: int) -> tuple:
+        """Grid site of one cell, as a tuple of ints."""
+        return tuple(int(self.pos[i, a]) for a in self.axes)
+
+    def move(self, i: int, site: tuple) -> None:
+        for a, v in zip(self.axes, site):
+            self.pos[i, a] = v
 
     @property
     def capacity(self) -> int:
@@ -52,14 +78,16 @@ class CellPopulation:
             new[: len(old)] = old
             setattr(self, name, new)
 
-    def add(self, row: int, col: int, crypt: int, slot: int, x: np.ndarray,
+    def add(self, site: tuple, crypt: int, slot: int, x: np.ndarray,
             alleles: np.ndarray, t: float, parent: int | None = None) -> int:
         if self.n == self.capacity:
             self._grow()
         i = self.n
         self.n += 1
         self.alive[i] = True
-        self.row[i], self.col[i], self.crypt[i], self.slot[i] = row, col, crypt, slot
+        self.pos[i] = 0
+        self.move(i, site)
+        self.crypt[i], self.slot[i] = crypt, slot
         self.phase[i], self.timer[i], self.g1_time[i], self.damage[i] = G1, 0.0, 0.0, 0.0
         self.tmb[i] = 0
         self.escape_time[i] = self.invasive_time[i] = np.inf

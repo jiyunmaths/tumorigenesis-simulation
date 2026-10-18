@@ -15,17 +15,20 @@ from .config import FieldParams
 from .geometry import EPITHELIUM, LUMEN, VESSEL, Tissue
 
 
-def neg_laplacian(ny: int, nx: int) -> sp.csr_matrix:
-    """−∇² with periodic x and Neumann y (graph Laplacian of the grid)."""
-    idx = np.arange(ny * nx).reshape(ny, nx)
+def neg_laplacian(*shape: int) -> sp.csr_matrix:
+    """−∇² on a grid of any dimension: Neumann (zero-flux) along axis 0, the vertical,
+    periodic along every other axis. It is the graph Laplacian of the grid."""
+    idx = np.arange(int(np.prod(shape))).reshape(shape)
     rows, cols = [], []
-    for nb in (np.roll(idx, 1, axis=1), np.roll(idx, -1, axis=1)):
-        rows.append(idx.ravel())
-        cols.append(nb.ravel())
+    for axis in range(1, len(shape)):
+        for shift in (1, -1):
+            rows.append(idx.ravel())
+            cols.append(np.roll(idx, shift, axis=axis).ravel())
     rows += [idx[1:].ravel(), idx[:-1].ravel()]
     cols += [idx[:-1].ravel(), idx[1:].ravel()]
     r, c = np.concatenate(rows), np.concatenate(cols)
-    adj = sp.csr_matrix((np.ones(len(r)), (r, c)), shape=(ny * nx, ny * nx))
+    n = int(np.prod(shape))
+    adj = sp.csr_matrix((np.ones(len(r)), (r, c)), shape=(n, n))
     deg = np.asarray(adj.sum(axis=1)).ravel()
     return (sp.diags(deg) - adj).tocsr()
 
