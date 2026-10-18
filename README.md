@@ -501,10 +501,13 @@ python -m scripts.summarize_milestones
 python -m scripts.analyse_immune
 ```
 
-Each run writes `run.json` with the fully resolved configuration, the command line, the
-environment and the git revision, so a result can always be traced to the code and
-parameters that produced it. Runs made before a fix are archived rather than deleted, with
-a note saying why they are superseded (see `outputs/archive_burden0/`).
+Each run writes `run.json` with the fully resolved configuration (not a path to a mutable
+YAML file), the command line, the environment and the git revision, so a result can always
+be traced to the code and parameters that produced it. Every result reported above was
+produced at revision `d253968`, and `tumorsim/` has not changed since that commit — later
+commits touch only the analysis and figure scripts, which do not affect simulation output.
+Runs made before a fix are archived rather than deleted, with a note saying why they are
+superseded (see `outputs/archive_burden0/`).
 
 ```bash
 python -m pytest
