@@ -13,6 +13,9 @@ from .geometry import LUMEN, STROMA, VESSEL  # noqa: E402
 
 TISSUE_RGB = {LUMEN: (0.93, 0.93, 0.90), STROMA: (0.97, 0.88, 0.85), VESSEL: (0.75, 0.10, 0.12)}
 PHASE_COLORS = ["#9aa5b1", "#2a7fd4", "#e8a317", "#d6336c"]   # G1 S G2 M
+# genotype maps colour cells with tab10, whose red is close to the vessel red, so they draw
+# capillaries in a neutral dark grey instead
+GENOTYPE_VESSEL_RGB = (0.30, 0.30, 0.32)
 
 
 def _background(tissue) -> np.ndarray:
@@ -142,6 +145,7 @@ def plot_genotype_snapshot(sim, snap: dict, path: str) -> None:
 
     ax = axes[0]
     img = _background(tissue)
+    img[tissue.types == VESSEL] = GENOTYPE_VESSEL_RGB
     keys = sorted(int(k) for k in np.unique(snap["genotype"]) if k >= 0)
     colours = _genotype_colours(keys)
     for k in keys:
@@ -231,7 +235,7 @@ def _draw_immune(ax, immune: np.ndarray, dx: float) -> None:
 # ---------------------------------------------------------------- 3D
 def _rgb_from_keys(tissue, key2d: np.ndarray, colours: dict, types2d: np.ndarray) -> np.ndarray:
     img = np.ones(types2d.shape + (3,))
-    for t, rgb in TISSUE_RGB.items():
+    for t, rgb in {**TISSUE_RGB, VESSEL: GENOTYPE_VESSEL_RGB}.items():
         img[types2d == t] = rgb
     for k, rgb in colours.items():
         img[key2d == k] = rgb
@@ -267,9 +271,11 @@ def plot_genotype_snapshot_3d(sim, snap: dict, path: str) -> None:
     vessels = snap.get("new_vessels")
     if vessels is not None and vessels.any():
         r, x = np.nonzero(vessels[:, y_mid, :])
-        axes[0].scatter((x + 0.5) * dx, (r + 0.5) * dx, s=8, marker="s", color="#7a0010", zorder=4)
+        axes[0].scatter((x + 0.5) * dx, (r + 0.5) * dx, s=8, marker="s", color="k", zorder=4)
     handles = [plt.Line2D([], [], ls="", marker="s", color=colours[k], label=key_label(k))
                for k in keys]
+    handles += [plt.Line2D([], [], ls="", marker="s", color=GENOTYPE_VESSEL_RGB, label="capillary"),
+                plt.Line2D([], [], ls="", marker="s", color="k", label="new vessel")]
     axes[0].legend(handles=handles, loc="lower left", fontsize=7, ncol=2, framealpha=0.9)
     fig.suptitle(f"Driver genotype, t = {snap['t'] / 24:.1f} d (3D, {len(tissue.crypts)} crypts)")
     fig.savefig(path, dpi=130)

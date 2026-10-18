@@ -123,7 +123,12 @@ class Recorder:
         apc_null = (keys & apc) > 0
 
         def crypt_converted() -> bool:
-            for chain in sim.chains:
+            for k, chain in enumerate(sim.chains):
+                if sim.tissue.ndim == 3:
+                    # the tube (base and walls) only: surface slots where four crypts'
+                    # ridges meet are fed by one neighbour and can hold an old cell for
+                    # weeks, which would make conversion hinge on a single corner cell
+                    chain = chain[sim.tissue.crypts[k].slots[:, 0] > sim.tissue.surface_row]
                 cells = chain[chain >= 0]
                 if len(cells) and not genotype.tsg_function(pop.alleles[cells], "APC").any():
                     return True

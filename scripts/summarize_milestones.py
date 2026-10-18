@@ -23,7 +23,7 @@ def main() -> None:
     groups: dict[str, list[Path]] = defaultdict(list)
     for run in sorted(root.glob("*_seed*")):
         if (run / "milestones.json").exists():
-            groups[re.sub(r"_seed\d+$", "", run.name)].append(run)
+            groups[re.sub(r"_seed\d+", "", run.name)].append(run)   # keeps a _3d suffix
 
     header = f"{'runs':<28}{'n':>3}  " + "".join(f"{m:>24}" for m in MILESTONES)
     print("milestone day: median [min–max] (k/n runs that reached it)\n" + header)

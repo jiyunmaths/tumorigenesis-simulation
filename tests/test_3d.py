@@ -90,3 +90,21 @@ def test_three_d_tissue_runs_and_stays_consistent():
     _consistent(sim)
     assert abs(len(sim.pop.live()) - n0) < 0.02 * n0
     assert sim.counts["births"].sum() > 0 and sim.counts["necrosis"].sum() == 0
+
+
+def test_apc_null_crypt_milestone_ignores_slow_surface_corners():
+    """In 3D a crypt counts as converted once its tube (base and walls) is APC-null; one
+    old cell left on a surface corner must not hold the milestone back."""
+    cfg = _cfg()
+    sim = Simulation(cfg, seed=0, initial_genotypes={4: ["APC"]})
+    sheet, occ = sim.tissue.crypts[4], sim.chains[4]
+    tube = sheet.slots[:, 0] > sim.tissue.surface_row
+    surface = np.flatnonzero(~tube & (occ >= 0))
+    apc_null = sim.pop.alleles[occ[sheet.base_slots[0]]].copy()
+    wild = sim.pop.alleles[sim.chains[0][0]].copy()
+    for s in np.flatnonzero(occ >= 0):                      # convert the whole sheet ...
+        sim.pop.alleles[occ[s]] = apc_null
+    sim.pop.alleles[occ[surface[0]]] = wild                 # ... but one surface cell
+    sim.milestones.pop("APC-null crypt", None)
+    sim.recorder.update_milestones()
+    assert "APC-null crypt" in sim.milestones
