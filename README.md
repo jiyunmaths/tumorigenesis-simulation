@@ -58,7 +58,9 @@ process (vessels, immunity, a germline hit) is switched on or off.
 5. Compare **sporadic, FAP and Lynch** scenarios to see how a germline hit changes the
    timing and route of progression.
 6. Add **tumour angiogenesis** and **immune surveillance** (CD8 T and NK cells), and test how
-   vessels, neoantigen load and immune evasion change progression. Later: a 3D domain.
+   vessels, neoantigen load and immune evasion change progression.
+7. Repeat the key experiments in a **3D patch of crypts**, to see which 2D results survive
+   the change of geometry.
 
 ## Methods
 
@@ -77,6 +79,29 @@ The full specification, with every equation, parameter and calibration decision,
   They push neighbours up to 3 sites to make room. Their contact signal is the occupied
   fraction of the neighbouring sites they could grow into, so the epithelial wall does not
   count as crowding.
+
+### 3D patch (3 × 3 crypt tubes)
+- **Geometry:** a 360 × 360 µm patch, periodic sideways, holding 9 crypt tubes 400 µm deep
+  (one per 120 µm block, lumen radius 15 µm), with 300 µm of gut lumen above and stroma
+  below: 81 × 36 × 36 sites, 13.5 times the 2D section. Capillaries run down the stroma
+  every 40 µm at block edges and corners, over a plexus below the crypt bases.
+- **Epithelial sheet:** each crypt's epithelium is a sheet of 624 slots (the 3 × 3 base cap,
+  the wall rings and its share of the surface) with a height that rises up the wall and
+  across the surface to a ridge on the block boundary. A dividing cell puts its daughter in
+  a higher neighbouring slot, or sideways with probability 0.25. It then pushes cells along a
+  random path of rising height until a gap opens or the path reaches the ridge, where a
+  cell is shed. The 9 base slots are the stem-cell niche.
+- **Same cell model:** ODEs, mutation, escape, angiogenesis and immunity are unchanged. The
+  fields are solved by a matrix-free conjugate-gradient solver (numba). The immune-cell
+  and sprout caps were set on the 2D section, so they scale with the number of sites
+  (400 → 5,400 immune cells, 40 → 540 tips).
+- **Verified against 2D:** a 35-day wild-type run gives 621 cells per crypt (range
+  613–626), 5.2-day turnover (2D: 4.2), a labelling index of 0.55 at the base falling below
+  0.05 by 180 µm (2D: 190 µm), and epithelial O₂ of 17.4 mmHg mean, 6.9 minimum. Clonal
+  drift is slower: the 9-cell niche fixes on one clone after a median of 26 days, and 7 of
+  9 crypts are monoclonal by day 150. The other two still hold a second clone; in a seeded
+  run the last old cell sat on a surface corner, where four ridges meet and a single
+  neighbour feeds the slot, which is the likely place here too.
 
 ### Microenvironment (reaction–diffusion)
 - **Equation:** steady-state `∇²c − (dx/L)² c + κ(c_blood − c) + s = 0`. Each sink is set by a
@@ -420,6 +445,56 @@ Formal comparisons (exact, two-sided, 5 runs per arm; from `analyse_immune`):
 With five runs per arm only large differences can reach significance, so these
 non-significant results are not evidence of no effect.
 
+### 7. The driver controls in 3D: same steps, weaker immune control
+
+The seeded controls of §2 were repeated in the 3D patch (centre crypt, no new driver
+mutations, angiogenesis and immunity on, 40 days), with 3 seeds in each geometry. The 2D
+section has 92 epithelial slots per crypt and 3,152 stroma sites, against 624 and 56,925 in
+3D. So sizes are given per crypt-epithelium slot, and the adenoma and carcinoma thresholds
+(30 and 10 cells, held for 48 h) are also scaled by crypt size (×6.8). Values are median
+[min–max] over 3 seeds; seed labels do not pair runs across geometries.
+
+| Day 40 unless stated | 2D section | 3D patch |
+|---|---|---|
+| **APC⁻/⁻** tumour | none, 3/3 | none, 3/3 |
+| Crypt fully APC⁻/⁻ (day) | 6.4 [5.3–7.1] | 19.2 [17.0–19.4] |
+| **APC⁻/⁻ + KRAS\*** adenoma, scaled threshold (day) | 6.2 [5.2–6.9] | 8.8 [8.8–10.0] |
+| Cells in the crypt lumen per crypt slot | 0.73 [0.70–0.73] | 0.49 [0.48–0.53] |
+| Invasion | none, 3/3 | none, 3/3 |
+| **Four drivers:** carcinoma, scaled threshold (day) | 3.6 [3.1–3.7] | 4.2 [4.0–4.4] |
+| Angiogenesis (day) | 20.4 [20.4–22.9] | 21.0 [19.8–21.2] |
+| Stroma occupied by tumour | 30 % [28–34] | **80 % [80–80]**, half full by day 21 |
+| Immune kills / tumour births | 59 % | 38 % |
+| Immune cells per 100 tumour cells, day 30 | 38 [37–47] | 9 [8.5–8.7] |
+
+![2D vs 3D driver controls](docs/figures/results_3d_vs_2d.png)
+![Four-driver tumour in 3D, day 10](docs/figures/example_3d_four_driver_day10.png)
+
+**The progression steps carry over.** APC loss alone converts the crypt but forms no tumour,
+APC + KRAS fills the crypt lumen without invading, and only the four-driver genotype invades,
+in every 3D seed as in 2D. Timings at size-scaled thresholds are similar, slightly later in
+3D. The unscaled thresholds would have suggested the opposite (3D adenoma at day 4.1, 2D at
+6.2), only because 30 cells are a smaller share of a 3D crypt. Crypt conversion takes two to
+three times as long in 3D, consistent with the slower clonal drift above.
+
+**Immune control does not carry over.** Until about day 13 the four-driver tumour fills the
+stroma at the same rate in both geometries. In 2D the immune infiltrate then reaches 15–40
+cells per 100 tumour cells, and the stromal tumour stops growing and shrinks a little
+(about 18 % of the stroma at day 15, 11–17 % at day 30) before growing again.
+In 3D the infiltrate never exceeds about 10 per 100, and the tumour grows until it fills
+80 % of the stroma, where the box stops it. The immune cap is not what limits this: with
+the cap scaled to the patch (5,400 cells), it binds only from about day 30. With the cap
+left at its 2D value (400 cells), kills drop from 150,000 to 16,000, yet the final tumour
+is only 3 % larger: with the scaled cap, the extra killing is absorbed as extra turnover. A likely cause
+is that recruitment, which depends on perfused vessel sites near chemokine, falls behind
+a tumour that occupies a volume rather than a sheet. That has not been tested, and these
+immune parameters were never calibrated in either geometry, so the 2D stall should not be
+read as a robust prediction either.
+
+The final 3D sizes are set by the box, not by biology: from day 21 the tumour is pressing
+on the domain's limits, so day-40 counts compare box sizes. The figures above use per-slot
+and occupancy measures for that reason.
+
 **Observations so far**
 1. **Each step needs its own hit, and the steps compose.** APC loss alone gives a
    dysplastic crypt but no tumour, because misoriented daughters die by anoikis; adding
@@ -459,9 +534,18 @@ non-significant results are not evidence of no effect.
 7. **Angiogenesis matters where oxygen is limiting.** New vessels enlarge the part of the
    tumour growing into the anoxic lumen by about 75 %, and leave the stroma-invading part
    unchanged.
+8. **In 3D the progression steps hold, immune containment does not.** The same hits unlock
+   the same steps at similar size-scaled times, but the four-driver tumour outgrows the
+   immune infiltrate and fills the stroma, where in 2D it is held back for about two
+   weeks (§7).
+   Conclusions about immune control from the 2D section therefore depend on the geometry.
 
 ### Limitations
-- **2D section:** one crypt layer; crypt fission and 3D polyp shape are not represented.
+- **Geometry:** the 2D section is one crypt layer. The 3D patch holds 9 crypts and fills
+  within three weeks with an invasive tumour, so later sizes measure the box. Neither has
+  crypt fission, and the 3D surface corners turn over slowly, an artefact of the sheet rule.
+- **3D replication:** 3 seeds per arm, and the immune parameters were calibrated (loosely)
+  in 2D only.
 - **Compressed time:** a raised mutation rate and few seeds, so absolute times are not
   physiological.
 - **Simplified angiogenesis:** no vessel regression, blood flow or leakiness, and no stroma
@@ -506,7 +590,7 @@ non-significant results are not evidence of no effect.
 | 2 | Stochastic mutation, scenarios, escape from the layer, anoikis, invasion | done |
 | 3 | Immune cells (CD8 T / NK): mutation burden, chemokine, killing, B2M / PD-L1 evasion | done (basic) |
 | 4 | VEGF from hypoxic cells, sprouting, tip migration, perfusion of new vessels | done (basic) |
-| 5 | 3D crypt domain | planned |
+| 5 | 3D crypt patch: sheet epithelium, matrix-free fields, 3D GUI view, driver controls | done (basic) |
 
 ## Usage
 
@@ -537,6 +621,14 @@ python -m scripts.run_evolution --config configs/no_mutation.yaml --initial-geno
 
 ```bash
 python -m scripts.run_evolution --config configs/no_mutation_no_angiogenesis.yaml --initial-genotype APC+KRAS+TP53+SMAD4 --initial-crypt 3 --days 60
+```
+
+```bash
+python -m scripts.run_evolution --config configs/no_mutation_3d.yaml --initial-genotype APC+KRAS --initial-crypt 4 --days 40 --seed 1 --out outputs/evolution/control_APC+KRAS_seed1_3d
+```
+
+```bash
+python -m scripts.compare_dims
 ```
 
 ```bash
@@ -617,8 +709,10 @@ escape:
 ```
 tumorsim/            model package
   config.py          all parameters (dataclasses)
-  geometry.py        crypt section, epithelial chains, vessels, signal sources
+  geometry.py        2D crypt section and 3D crypt patch: epithelial chains / sheets,
+                     vessels, signal sources
   microenvironment.py  reaction–diffusion solver (O2, glucose, Wnt, BMP, EGF, VEGF)
+  _fields3d.py       matrix-free conjugate gradients for 3D fields (numba)
   vasculature.py     angiogenesis: sprouting, tip migration, perfusion
   immune.py          chemokine, CD8 T and NK agents, killing, exhaustion
   intracellular.py   ODE network, integrator (NumPy) ; _kernel.py  numba version
@@ -627,9 +721,11 @@ tumorsim/            model package
   simulation.py      main loop: fields → ODEs → phases → death → division → mutation
   recorder.py        time series, profiles, snapshots, milestones
   viz.py             plots
-  gui/               local web GUI (server.py + static/index.html)
-scripts/             run_homeostasis, run_evolution, gui, summarize_milestones, figure scripts
-configs/             YAML overrides (no_mutation, immune_off/cd8/nk/both, ...)
+  gui/               local web GUI (server.py, static/index.html, static/view3d.js)
+  cli/               tumorsim-gui, tumorsim-evolution, tumorsim-homeostasis commands
+scripts/             shims for the commands, summarize_milestones, analyse_immune,
+                     compare_dims (2D vs 3D controls), figure scripts
+configs/             YAML overrides (3d, no_mutation, no_mutation_3d, immune_off/cd8/nk/both, ...)
 tests/               pytest suite
 docs/                model_spec.md, figures/
 ```
