@@ -226,3 +226,91 @@ def _draw_immune(ax, immune: np.ndarray, dx: float) -> None:
         if len(sel):
             ax.scatter((sel[:, 1] + 0.5) * dx, (sel[:, 0] + 0.5) * dx, s=14, marker=marker,
                        facecolor=colour, edgecolor="white", lw=0.5, zorder=5, label=label)
+
+
+# ---------------------------------------------------------------- 3D
+def _rgb_from_keys(tissue, key2d: np.ndarray, colours: dict, types2d: np.ndarray) -> np.ndarray:
+    img = np.ones(types2d.shape + (3,))
+    for t, rgb in TISSUE_RGB.items():
+        img[types2d == t] = rgb
+    for k, rgb in colours.items():
+        img[key2d == k] = rgb
+    return img
+
+
+def plot_genotype_snapshot_3d(sim, snap: dict, path: str) -> None:
+    """Three sections through the 3D patch: a vertical section through the middle row of
+    crypts, and horizontal sections at mid-crypt depth and at the surface."""
+    from .genotype import key_label
+    tissue = sim.tissue
+    key = snap["genotype"]
+    keys = sorted(int(k) for k in np.unique(key) if k >= 0)
+    colours = _genotype_colours(keys)
+    dx = tissue.dx
+    y_mid = tissue.crypts[len(tissue.crypts) // 2].centre[0]
+    r_mid = (tissue.surface_row + tissue.base_row) // 2
+    sections = [
+        (f"vertical section (y = {y_mid * dx:.0f} µm)", key[:, y_mid, :], tissue.types[:, y_mid, :],
+         (0, tissue.nx * dx, tissue.nr * dx, 0), "x (µm)", "depth (µm)"),
+        (f"horizontal, mid-crypt (depth {r_mid * dx:.0f} µm)", key[r_mid], tissue.types[r_mid],
+         (0, tissue.nx * dx, tissue.ny * dx, 0), "x (µm)", "y (µm)"),
+        (f"horizontal, surface (depth {tissue.surface_row * dx:.0f} µm)", key[tissue.surface_row],
+         tissue.types[tissue.surface_row], (0, tissue.nx * dx, tissue.ny * dx, 0), "x (µm)", "y (µm)"),
+    ]
+    fig, axes = plt.subplots(1, 3, figsize=(17, 6.2), constrained_layout=True,
+                             gridspec_kw=dict(width_ratios=[1, 1, 1]))
+    for ax, (title, k2, t2, ext, xl, yl) in zip(axes, sections):
+        ax.imshow(_rgb_from_keys(tissue, k2, colours, t2), extent=ext, interpolation="nearest")
+        ax.set_title(title, fontsize=10)
+        ax.set_xlabel(xl)
+        ax.set_ylabel(yl)
+    vessels = snap.get("new_vessels")
+    if vessels is not None and vessels.any():
+        r, x = np.nonzero(vessels[:, y_mid, :])
+        axes[0].scatter((x + 0.5) * dx, (r + 0.5) * dx, s=8, marker="s", color="#7a0010", zorder=4)
+    handles = [plt.Line2D([], [], ls="", marker="s", color=colours[k], label=key_label(k))
+               for k in keys]
+    axes[0].legend(handles=handles, loc="lower left", fontsize=7, ncol=2, framealpha=0.9)
+    fig.suptitle(f"Driver genotype, t = {snap['t'] / 24:.1f} d (3D, {len(tissue.crypts)} crypts)")
+    fig.savefig(path, dpi=130)
+    plt.close(fig)
+
+
+def plot_unrolled_crypts(sim, path: str) -> None:
+    """Every crypt wall cut open and laid flat (angle around the tube × height), coloured
+    by clone: the view lineage-tracing studies use to see stem-cell ribbons."""
+    tissue, pop = sim.tissue, sim.pop
+    crypts = tissue.crypts
+    g = int(round(np.sqrt(len(crypts))))
+    fig, axes = plt.subplots(g, g, figsize=(3.2 * g, 3.6 * g), constrained_layout=True,
+                             squeeze=False)
+    palette = plt.get_cmap("tab20")(np.linspace(0, 1, 20))[:, :3]
+    for ax, c in zip(axes.ravel(), crypts):
+        wall = (c.slots[:, 0] >= tissue.surface_row) & (c.slots[:, 0] <= tissue.base_row)
+        cy, cx = c.centre
+        ang = np.arctan2(c.slots[:, 1] - cy, c.slots[:, 2] - cx)
+        ring = wall & (np.hypot(c.slots[:, 1] - cy, c.slots[:, 2] - cx) >= tissue.p.lumen_radius) \
+            & (np.hypot(c.slots[:, 1] - cy, c.slots[:, 2] - cx) < tissue.p.lumen_radius + 1)
+        angles = np.unique(np.round(ang[ring], 6))
+        levels = np.arange(tissue.surface_row, tissue.base_row + 1)
+        img = np.ones((len(levels), len(angles), 3))
+        occ = sim.chains[c.index]
+        clones = {}
+        for j in np.flatnonzero(ring):
+            i = occ[j]
+            if i < 0:
+                continue
+            col = int(np.searchsorted(angles, np.round(ang[j], 6)))
+            rowi = int(c.slots[j, 0] - tissue.surface_row)
+            cl = int(pop.clone[i])
+            clones.setdefault(cl, palette[(cl * 7) % 20])
+            img[rowi, col] = clones[cl]
+        ax.imshow(img, aspect="auto", interpolation="nearest",
+                  extent=(0, 360, (tissue.base_row - tissue.surface_row) * tissue.dx, 0))
+        ax.set_title(f"crypt {c.index + 1}: {len(clones)} clone(s) on the wall", fontsize=9)
+        ax.set_xlabel("angle around crypt (°)", fontsize=8)
+        ax.set_ylabel("depth below surface (µm)", fontsize=8)
+        ax.tick_params(labelsize=7)
+    fig.suptitle("Crypt walls unrolled, coloured by clone")
+    fig.savefig(path, dpi=130)
+    plt.close(fig)

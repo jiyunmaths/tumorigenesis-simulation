@@ -254,19 +254,20 @@ class Tissue3D(_Grid):
 
     def _place_vessels(self) -> None:
         """Capillaries around every crypt: vertical vessels at the midpoints of the block
-        edges, a subepithelial plexus just below the surface along the block edges, and a
-        plexus below the crypt bases. Spacing along each vessel follows `vessel_spacing`,
-        as in 2D, where every vessel site is a capillary seen in cross-section."""
+        edges and at the block corners (where four crypts meet), with a site every
+        `vessel_spacing_3d` rows, plus a plexus below the crypt bases. The spacing was
+        calibrated against 2D (see GeometryParams.vessel_spacing_3d)."""
         p, P, rs, rb = self.p, self.p.crypt_pitch, self.surface_row, self.base_row
-        n = self.ny
+        n, step = self.ny, p.vessel_spacing_3d
         edge_mid = [(e, m) for e in range(0, n, P) for m in range(P // 2, n, P)]
-        for r in range(rs + 2, rb + 1, p.vessel_spacing):
-            for e, m in edge_mid:
-                self.types[r, e, m] = VESSEL         # between crypts, along y
-                self.types[r, m, e] = VESSEL         # between crypts, along x
+        columns = edge_mid + [(m, e) for e, m in edge_mid]
+        columns += [(e, f) for e in range(0, n, P) for f in range(0, n, P)]   # corners
+        for r in range(rs + 2, rb + 1, step):
+            for y, x in columns:
+                self.types[r, y, x] = VESSEL
         r_below = min(rb + 3, self.nr - 1)
         for e in range(0, n, P):
-            for m in range(0, n, p.vessel_spacing // 2 or 1):
+            for m in range(0, n, step):
                 self.types[r_below, e, m] = VESSEL
                 self.types[r_below, m, e] = VESSEL
 

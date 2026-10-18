@@ -23,6 +23,10 @@ class GeometryParams:
     grid_crypts: int = 3         # crypts per side of the square patch (3 → 3 × 3)
     lumen_radius: float = 1.5    # crypt lumen = sites closer than this to the crypt axis
     lateral_division: float = 0.25   # chance a wall daughter goes sideways, not up
+    # rows between vessel sites along each 3D capillary. Calibrated so the low tail of
+    # epithelial O2 matches 2D (minimum 6.9 mmHg, none below the 5 mmHg hypoxia threshold);
+    # O2 above 5 mmHg changes no cell behaviour, so the higher 3D mean is immaterial.
+    vessel_spacing_3d: int = 4
 
 
 @dataclass

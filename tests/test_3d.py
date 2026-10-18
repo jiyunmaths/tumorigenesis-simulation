@@ -1,0 +1,92 @@
+"""3D tissue: crypt-tube geometry, the epithelial sheet and its division rule."""
+import numpy as np
+import pytest
+
+from tumorsim.config import Config
+from tumorsim.geometry import EPITHELIUM, LUMEN, Sheet, Tissue3D, make_tissue
+from tumorsim.simulation import Simulation
+
+
+def _cfg(**geo):
+    cfg = Config()
+    cfg.geometry.dim = 3
+    cfg.mutation.mu = 0.0
+    for k, v in geo.items():
+        setattr(cfg.geometry, k, v)
+    return cfg
+
+
+@pytest.fixture(scope="module")
+def tissue():
+    return make_tissue(_cfg().geometry)
+
+
+def test_patch_has_one_tube_per_block(tissue):
+    assert isinstance(tissue, Tissue3D) and tissue.shape == (81, 36, 36)
+    assert len(tissue.crypts) == 9 and all(isinstance(c, Sheet) for c in tissue.crypts)
+    sizes = {len(c) for c in tissue.crypts}
+    assert sizes == {624}                                  # identical crypts
+
+
+def test_sheet_structure(tissue):
+    c, rb, rs = tissue.crypts[4], tissue.base_row, tissue.surface_row
+    per_level = lambda r: int((c.slots[:, 0] == r).sum())         # noqa: E731
+    assert len(c.base_slots) == 9                          # base cap = the stem-cell niche
+    assert per_level(rb) == 21 and per_level(rb - 20) == 12 and per_level(rs) == 135
+    cy, cx = c.centre
+    assert tissue.types[rb - 5, cy, cx] == LUMEN           # open lumen up the tube
+    assert tissue.types[rs, cy, cx] == LUMEN               # open mouth
+    assert tissue.types[rb, cy, cx] == EPITHELIUM          # closed base
+
+
+def test_heights_rise_up_the_wall_and_neighbours_are_symmetric(tissue):
+    c = tissue.crypts[0]
+    for j in range(len(c)):
+        for nb in c.neighbours[j]:
+            assert j in c.neighbours[nb]
+            assert abs(int(c.height[nb]) - int(c.height[j])) <= 2
+    wall = (c.slots[:, 0] > tissue.surface_row) & (c.slots[:, 0] < tissue.base_row)
+    lv = tissue.base_row - c.slots[wall, 0]
+    assert np.array_equal(c.height[wall], lv + 1)
+
+
+def test_extrusion_ridge_is_the_block_boundary_on_the_surface(tissue):
+    c = tissue.crypts[4]
+    ridge = c.slots[c.extrusion]
+    assert len(ridge) > 0 and (ridge[:, 0] == tissue.surface_row).all()
+    P = tissue.p.crypt_pitch
+    on_edge = np.isin(ridge[:, 1] % P, (0, P - 1)) | np.isin(ridge[:, 2] % P, (0, P - 1))
+    assert on_edge.all()
+    assert not c.extrusion[c.base_slots].any()              # never shed from the niche
+
+
+def _consistent(sim):
+    for k, occ in enumerate(sim.chains):
+        for s, i in enumerate(occ):
+            if i >= 0:
+                assert sim.pop.alive[i] and sim.pop.crypt[i] == k and sim.pop.slot[i] == s
+                assert sim.grid[sim.pop.site(i)] == i
+                assert sim.pop.site(i) == tuple(int(v) for v in sim.tissue.crypts[k].slots[s])
+    assert (sim.grid >= 0).sum() == len(sim.pop.live())
+
+
+def test_sheet_division_pushes_up_and_conserves_cells():
+    sim = Simulation(_cfg(), seed=0)
+    k, sheet = 4, sim.tissue.crypts[4]
+    stem = sim.chains[k][sheet.base_slots[0]]
+    before = len(sim.pop.live())
+    shed_before = sim.counts["shed"].sum()
+    sim._divide_on_sheet(stem)
+    shed = sim.counts["shed"].sum() - shed_before
+    assert len(sim.pop.live()) == before + 1 - shed
+    assert shed == 1                                        # a full sheet must shed one cell
+    _consistent(sim)
+
+
+def test_three_d_tissue_runs_and_stays_consistent():
+    sim = Simulation(_cfg(), seed=2)
+    n0 = len(sim.pop.live())
+    sim.run(30.0)                  # first divisions need G1 + S/G2/M ≈ 17 h from quiescence
+    _consistent(sim)
+    assert abs(len(sim.pop.live()) - n0) < 0.02 * n0
+    assert sim.counts["births"].sum() > 0 and sim.counts["necrosis"].sum() == 0

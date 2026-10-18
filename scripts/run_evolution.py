@@ -20,6 +20,13 @@ from tumorsim.genotype import key_label
 from tumorsim.simulation import Simulation
 
 
+def plot_snapshot(sim, snap: dict, path: str) -> None:
+    if sim.tissue.ndim == 3:
+        viz.plot_genotype_snapshot_3d(sim, snap, path)
+    else:
+        viz.plot_genotype_snapshot(sim, snap, path)
+
+
 def provenance(sim, cfg, args, seed: int) -> dict:
     """Everything needed to reproduce a run: the fully resolved config (not a path to a
     mutable YAML file), the command line, the code revision and the environment."""
@@ -65,7 +72,7 @@ def final_cell_table(sim) -> dict:
     pop = sim.pop
     idx = pop.live()
     alleles = pop.alleles[idx]
-    site = sim.tissue.types[pop.row[idx], pop.col[idx]]
+    site = sim.tissue.types[pop.coords(idx)]
     free = pop.slot[idx] < 0
     return dict(
         uid=pop.uid[idx], clone=pop.clone[idx], tmb=pop.tmb[idx],
@@ -74,7 +81,7 @@ def final_cell_table(sim) -> dict:
         mhc_lost=genotype.mhc_class_i(alleles) == 0, pd_l1=genotype.pd_l1(alleles) > 0,
         escape_time=pop.escape_time[idx], invasive_time=pop.invasive_time[idx],
         in_stroma=free & (site == STROMA), in_lumen=free & (site == LUMEN),
-        row=pop.row[idx], col=pop.col[idx])
+        row=pop.row[idx], col=pop.col[idx], pos=pop.pos[idx])
 
 
 def main() -> None:
@@ -122,15 +129,16 @@ def main() -> None:
               f"{a['free_lumen'][-1]:4d} off layer, {a['free_stroma'][-1]:4d} in stroma "
               f"[{time.time() - t0:.0f} s]", flush=True)
         if day >= next_fig:
-            viz.plot_genotype_snapshot(sim, sim.recorder.snapshot(),
-                                       str(out / f"genotype_t{day:04d}d.png"))
+            plot_snapshot(sim, sim.recorder.snapshot(), str(out / f"genotype_t{day:04d}d.png"))
             next_fig += args.snapshot_every
         if args.stop_at and args.stop_at in sim.milestones:
             print(f"reached '{args.stop_at}', stopping")
             break
     sim.recorder.record_now()
 
-    viz.plot_genotype_snapshot(sim, sim.recorder.snapshot(), str(out / "genotype_final.png"))
+    plot_snapshot(sim, sim.recorder.snapshot(), str(out / "genotype_final.png"))
+    if sim.tissue.ndim == 3:
+        viz.plot_unrolled_crypts(sim, str(out / "crypts_unrolled.png"))
     viz.plot_evolution(sim.recorder, sim.milestones, str(out / "evolution.png"))
     np.savez_compressed(out / "timeseries.npz", **sim.recorder.arrays())
     with open(out / "mutations.csv", "w", newline="") as fh:
