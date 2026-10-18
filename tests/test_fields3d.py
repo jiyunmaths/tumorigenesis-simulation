@@ -28,3 +28,26 @@ def test_pcg_converges_and_updates_the_guess_in_place():
     assert np.linalg.norm(A @ x.ravel() - b.ravel()) <= 1e-9 * np.linalg.norm(b)
     ref = spla.spsolve(A.tocsc(), b.ravel())
     np.testing.assert_allclose(x.ravel(), ref, rtol=1e-8, atol=1e-10)
+
+
+def test_3d_solves_without_a_guess_never_use_the_direct_solver(monkeypatch):
+    """The first solve of a secreted field (chemokine, VEGF) has no previous field to start
+    from; in 3D it must still take the iterative path."""
+    import scipy.sparse.linalg as spla
+
+    from tumorsim import microenvironment as me
+
+    def forbidden(*a, **k):
+        raise AssertionError("direct sparse solve used on a 3D grid")
+
+    monkeypatch.setattr(spla, "spsolve", forbidden)
+    shape = (12, 8, 8)
+    rng = np.random.default_rng(0)
+    sink = np.full(shape, 0.05)
+    source = rng.random(shape) * (rng.random(shape) < 0.1)
+    lap = me.neg_laplacian(*shape)
+    for fast in (me._fields3d, None):          # numba solver, and the scipy fallback
+        monkeypatch.setattr(me, "_fields3d", fast)
+        c = me.solve_steady(lap, sink, np.zeros(shape), 0.0, source)
+        a = lap + sp.diags(sink.ravel())
+        assert np.linalg.norm(a @ c.ravel() - source.ravel()) <= 1e-8 * np.linalg.norm(source)

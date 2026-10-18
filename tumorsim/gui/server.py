@@ -1,6 +1,6 @@
 """Local web GUI: run, pause, step and reset a simulation from the browser.
 
-    python -m scripts.gui            # then open http://localhost:8765
+    tumorsim-gui            # then open http://localhost:8765
 
 Standard library only. The simulation advances in a worker thread; the page polls
 /api/state and posts commands to /api/control.

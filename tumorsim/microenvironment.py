@@ -41,18 +41,23 @@ def neg_laplacian(*shape: int) -> sp.csr_matrix:
 def solve_steady(lap: sp.csr_matrix, sink: np.ndarray, exchange: np.ndarray,
                  c_blood: float, source: np.ndarray, guess: np.ndarray | None = None,
                  rtol: float = 1e-10) -> np.ndarray:
-    """Solve the symmetric positive-definite system. With a guess (the previous field),
-    use Jacobi-preconditioned conjugate gradients; otherwise, or if CG fails, a direct
-    sparse solve. 3D grids with a guess use the matrix-free numba solver."""
+    """Solve the symmetric positive-definite system. 2D: with a guess (the previous
+    field), Jacobi-preconditioned conjugate gradients; otherwise, or if CG fails, a direct
+    sparse solve. 3D: always conjugate gradients (the matrix-free numba solver, or scipy
+    without numba), starting from zero when there is no previous field; a direct 3D solve
+    takes about a minute."""
     shape = sink.shape
-    if len(shape) == 3 and guess is not None and _fields3d is not None:
-        x = np.array(guess, dtype=np.float64, order="C", copy=True)
+    if len(shape) == 3 and _fields3d is not None:
+        x = (np.zeros(shape) if guess is None
+             else np.array(guess, dtype=np.float64, order="C", copy=True))
         b = np.ascontiguousarray(exchange * c_blood + source, dtype=np.float64)
         diag = _fields3d.degree(shape) + sink + exchange
         if _fields3d.pcg(diag, b, x, rtol, 20000) >= 0:
             return x
     a = (lap + sp.diags((sink + exchange).ravel())).tocsr()
     b = (exchange * c_blood + source).ravel()
+    if guess is None and len(shape) == 3:      # without numba: scipy CG, still not direct
+        guess = np.zeros(shape)
     if guess is not None:
         x, info = spla.cg(a, b, x0=guess.ravel(), rtol=rtol, maxiter=20000,
                           M=sp.diags(1.0 / a.diagonal()))
@@ -101,11 +106,9 @@ class Microenvironment:
         """Secreted ligand, normalised to a maximum of 1 over the epithelium.
         A field with no source sites is identically zero."""
         sink = np.full(self.tissue.shape, self._a(length_um))
-        # 2D keeps the direct solve (bit-for-bit reproducible results); in 3D its fill-in
-        # costs about a minute per field, so use conjugate gradients from zero instead
-        guess = np.zeros_like(sink) if self.tissue.ndim == 3 else None
-        c = solve_steady(self.lap, sink, np.zeros_like(sink), 0.0, source.astype(float),
-                         guess=guess)
+        # no guess: 2D keeps the direct solve (bit-for-bit reproducible results) and 3D
+        # starts conjugate gradients from zero (see solve_steady)
+        c = solve_steady(self.lap, sink, np.zeros_like(sink), 0.0, source.astype(float))
         epi_max = c[self.tissue.types == EPITHELIUM].max()
         return c / epi_max if epi_max > 0 else np.zeros_like(c)
 

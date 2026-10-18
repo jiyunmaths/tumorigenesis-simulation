@@ -6,7 +6,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
-const MAX_CELLS = 40000;
+const INITIAL_CAPACITY = 8192;          // instances; pools grow as the population does
 
 function decode(b64, Type) {
   const bin = atob(b64), bytes = new Uint8Array(bin.length);
@@ -51,16 +51,29 @@ export function createView(container, S, css) {
                                             clippingPlanes: clipping }),
     tumour: new THREE.MeshLambertMaterial({ clippingPlanes: clipping }),
   };
-  const meshes = {};
-  for (const k of ["normal", "tumour"]) {
-    meshes[k] = new THREE.InstancedMesh(box, mats[k], MAX_CELLS);
-    meshes[k].instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    meshes[k].instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CELLS * 3), 3);
-    meshes[k].count = 0;
-    meshes[k].userData.cellIndex = new Int32Array(MAX_CELLS);
-    meshes[k].frustumCulled = false;           // instances move; the whole patch is in view anyway
-    scene.add(meshes[k]);
+  // An instanced mesh has a fixed capacity, so each pool is rebuilt (doubling) whenever a
+  // frame holds more instances than it can draw: every cell is always shown.
+  function pool(geometry, material) {
+    const p = { geometry, material, mesh: null, capacity: 0 };
+    reserve(p, INITIAL_CAPACITY);
+    return p;
   }
+  function reserve(p, n) {
+    if (n <= p.capacity) return p.mesh;
+    const capacity = Math.max(n, 2 * p.capacity);
+    if (p.mesh) { scene.remove(p.mesh); p.mesh.dispose(); }
+    const m = new THREE.InstancedMesh(p.geometry, p.material, capacity);
+    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
+    m.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    m.count = 0;
+    m.userData.cellIndex = new Int32Array(capacity);
+    m.frustumCulled = false;                   // instances move; the whole patch is in view anyway
+    scene.add(m);
+    p.mesh = m; p.capacity = capacity;
+    return m;
+  }
+  const pools = { normal: pool(box, mats.normal), tumour: pool(box, mats.tumour) };
 
   // original capillaries (static)
   const caps = decode(S.capillaries, Int16Array);
@@ -73,19 +86,10 @@ export function createView(container, S, css) {
   }
   scene.add(capMesh);
 
-  const vesMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.62, 0.62, 0.62),
-    new THREE.MeshLambertMaterial({ clippingPlanes: clipping }), 20000);
-  vesMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(20000 * 3), 3);
-  vesMesh.count = 0;
-  vesMesh.frustumCulled = false;
-  scene.add(vesMesh);
-
-  const imMesh = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.55),
-    new THREE.MeshLambertMaterial({ clippingPlanes: clipping }), 2000);
-  imMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(2000 * 3), 3);
-  imMesh.count = 0;
-  imMesh.frustumCulled = false;
-  scene.add(imMesh);
+  const vesPool = pool(new THREE.BoxGeometry(0.62, 0.62, 0.62),
+                       new THREE.MeshLambertMaterial({ clippingPlanes: clipping }));
+  const imPool = pool(new THREE.OctahedronGeometry(0.55),
+                      new THREE.MeshLambertMaterial({ clippingPlanes: clipping }));
 
   // the surface as a faint grid, for orientation
   const grid = new THREE.GridHelper(Math.max(nx, ny), Math.max(nx, ny) / 4, 0x999999, 0xcccccc);
@@ -155,8 +159,11 @@ export function createView(container, S, css) {
       key: decode(c.key, Int16Array), tmb: decode(c.tmb, Int32Array), free: decode(c.free, Int8Array),
     };
     const n = cells.stage.length;
+    let nTumour = 0;
+    for (let i = 0; i < n; i++) nTumour += cells.stage[i] >= 1;
+    const meshes = { normal: reserve(pools.normal, n - nTumour), tumour: reserve(pools.tumour, nTumour) };
     const counts = { normal: 0, tumour: 0 };
-    for (let i = 0; i < n && i < MAX_CELLS; i++) {
+    for (let i = 0; i < n; i++) {
       const transformed = cells.stage[i] >= 1;
       const which = transformed ? "tumour" : "normal";
       if (which === "normal" && o.normal === "hidden") continue;
@@ -178,7 +185,8 @@ export function createView(container, S, css) {
     mats.normal.depthWrite = o.normal === "solid";
 
     const vp = decode(frame.vessels.pos, Int16Array), vf = decode(frame.vessels.perfused, Int8Array);
-    vesMesh.count = o.vessels ? Math.min(vf.length, 20000) : 0;
+    const vesMesh = reserve(vesPool, vf.length);
+    vesMesh.count = o.vessels ? vf.length : 0;
     for (let i = 0; i < vesMesh.count; i++) {
       toWorld(vp[3 * i], vp[3 * i + 1], vp[3 * i + 2], v3);
       vesMesh.setMatrixAt(i, m4.makeTranslation(v3.x, v3.y, v3.z));
@@ -189,7 +197,8 @@ export function createView(container, S, css) {
     if (vesMesh.instanceColor) vesMesh.instanceColor.needsUpdate = true;
 
     const im = decode(frame.immune, Int16Array);
-    imMesh.count = o.immune ? Math.min(im.length / 4, 2000) : 0;
+    const imMesh = reserve(imPool, im.length / 4);
+    imMesh.count = o.immune ? im.length / 4 : 0;
     for (let i = 0; i < imMesh.count; i++) {
       toWorld(im[4 * i], im[4 * i + 1], im[4 * i + 2], v3);
       imMesh.setMatrixAt(i, m4.makeTranslation(v3.x, v3.y, v3.z));
@@ -212,8 +221,8 @@ export function createView(container, S, css) {
     const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1,
                                   -((clientY - rect.top) / rect.height) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
-    const targets = [meshes.tumour];
-    if (opts.normal === "solid") targets.push(meshes.normal);
+    const targets = [pools.tumour.mesh];
+    if (opts.normal === "solid") targets.push(pools.normal.mesh);
     for (const hit of raycaster.intersectObjects(targets, false)) {
       if (!clipping.every(p => p.distanceToPoint(hit.point) >= -0.5)) continue;   // clipped away
       const i = hit.object.userData.cellIndex[hit.instanceId];
@@ -235,6 +244,8 @@ export function createView(container, S, css) {
   resize();
   return {
     update, resize, pick, element: renderer.domElement,
+    drawn: () => ({ normal: pools.normal.mesh.count, tumour: pools.tumour.mesh.count,
+                    vessels: vesPool.mesh.count, immune: imPool.mesh.count }),
     dispose() { stopped = true; renderer.dispose(); container.innerHTML = ""; },
   };
 }

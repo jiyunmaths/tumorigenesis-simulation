@@ -231,7 +231,7 @@ def test_snapshot_lookup_by_time():
 # ---------------------------------------------------------------- CLI summary
 def _run_cli(tmp_path, monkeypatch, capsys, *args, yaml_text=None):
     import sys
-    from scripts import run_homeostasis
+    from tumorsim.cli import run_homeostasis
     argv = ["run_homeostasis", "--out", str(tmp_path / "out"), *args]
     if yaml_text:
         (tmp_path / "cfg.yaml").write_text(yaml_text)
@@ -305,3 +305,41 @@ def test_integrate_never_modifies_its_input(use_numba, layout):
     np.testing.assert_array_equal(x0, before)        # input untouched
     np.testing.assert_array_equal(first, kept)       # earlier result untouched
     np.testing.assert_allclose(second, first, rtol=1e-12)   # same start → same answer
+
+
+def test_cli_refuses_to_overwrite_an_earlier_run(tmp_path, monkeypatch, capsys):
+    import pytest
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "timeseries.npz").write_bytes(b"earlier run")
+    (out / "notes.txt").write_text("not ours")
+    with pytest.raises(SystemExit, match="--overwrite"):
+        _run_cli(tmp_path, monkeypatch, capsys, "--burn-in", "0.05", "--days", "0.1")
+    assert (out / "timeseries.npz").read_bytes() == b"earlier run"
+    _run_cli(tmp_path, monkeypatch, capsys, "--burn-in", "0.05", "--days", "0.1", "--overwrite")
+    assert (out / "timeseries.npz").read_bytes() != b"earlier run"
+    assert (out / "notes.txt").exists()                      # only our own files are replaced
+
+
+def test_evolution_run_names_include_dimension(monkeypatch):
+    """A 3D run must not land in the directory of the same 2D experiment."""
+    import sys
+    from tumorsim.cli import run_evolution
+
+    seen = {}
+
+    def stop(out, products, overwrite):
+        seen["out"] = str(out)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(run_evolution, "prepare_output", stop)
+    for cfg in ("configs/3d.yaml", None):
+        argv = ["run_evolution", "--scenario", "fap", "--seed", "4"]
+        monkeypatch.setattr(sys, "argv", argv + (["--config", cfg] if cfg else []))
+        try:
+            run_evolution.main()
+        except SystemExit:
+            pass
+        seen[cfg] = seen.pop("out")
+    assert seen["configs/3d.yaml"] == "outputs/evolution/fap_seed4_3d"
+    assert seen[None] == "outputs/evolution/fap_seed4"

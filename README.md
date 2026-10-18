@@ -477,6 +477,11 @@ gives about a 10× speed-up of the ODEs (about 1.3 s per simulated day on 8 cryp
 pip install -e ".[test,fast]"
 ```
 
+Installing gives three commands: `tumorsim-homeostasis`, `tumorsim-evolution` and
+`tumorsim-gui`. From a source checkout, `python -m scripts.<name>` runs the same code (the
+examples below use that form). The analysis and figure scripts read this repository's
+`outputs/` and `docs/`, so they are only available from a checkout.
+
 ```bash
 python -m scripts.run_homeostasis --days 28 --burn-in 7
 ```
@@ -516,25 +521,33 @@ python -m pytest
 ### Interactive GUI
 
 ```bash
-python -m scripts.gui
+tumorsim-gui
 ```
 
 Then open <http://localhost:8765>. The page talks to a small local Python server (standard
 library only), which runs the simulation in a background thread:
 
 - **Run / Pause / Step 1 day / Reset**, with a speed setting (simulated hours per update).
-- **Settings, applied on Reset:** scenario, seed, driver mutations, angiogenesis and
+- **Settings, applied on Reset:** geometry (the 2D section or the 3D patch of 3 × 3
+  crypts), scenario, seed, driver mutations, angiogenesis and
   immunity on or off, and a starting genotype for one crypt's stem cells.
 - **Tissue map** with five views: tumour stage, cell-cycle phase, O₂, VEGF and chemokine.
   New vessels and CD8 T / NK cells can be drawn on top. Hover any site to see its cell's
   genotype, mutation burden, phase and the local fields.
+- **3D view** (three.js, loaded from a CDN): drag to rotate and scroll to zoom. A cut plane
+  (side-on or horizontal, with a position slider) opens the tissue, and the field views
+  draw O₂, VEGF or chemokine on the cut face. Normal epithelium can be faint, solid or
+  hidden, so a clone stands out. Hover a cell for its genotype, burden and phase.
 - **Side panel:** live counts, milestone times, and charts of tumour cells, immune cells,
   immune kills and new vessels (hover for values).
 
 - `run_homeostasis` is the wild-type validation (mutation switched off).
 - `run_evolution` takes `--scenario` (`sporadic`, `fap`, `lynch`) and `--seed`. It writes
   genotype maps, an evolution plot, `timeseries.npz`, `mutations.csv` and `milestones.json`
-  to `outputs/evolution/<name>_seed<seed>/`.
+  to `outputs/evolution/<name>_seed<seed>/`, with a `_3d` suffix for the 3D patch (2D runs
+  keep the unsuffixed names of the results reported above). Both run commands refuse to
+  write into a directory that already holds a run's results; `--overwrite` replaces them
+  (deleting only the files the command writes) and `--out` picks another directory.
 - `--initial-genotype` gives the stem cells at one crypt base a chosen set of driver losses;
   `--initial-tmb` sets their mutation burden (default: one per altered allele).
 - `analyse_immune` prints the replicated immune factorial and the immunoediting

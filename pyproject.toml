@@ -13,8 +13,18 @@ fast = ["numba>=0.60"]          # compiled ODE kernel (about 10x); NumPy fallbac
 requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
-[tool.setuptools]
-packages = ["tumorsim"]
+[project.scripts]
+tumorsim-gui = "tumorsim.cli.gui:main"
+tumorsim-evolution = "tumorsim.cli.run_evolution:main"
+tumorsim-homeostasis = "tumorsim.cli.run_homeostasis:main"
+
+# The analysis and figure scripts in scripts/ read this repository's outputs/ and docs/,
+# so they are not installed; the three commands above are.
+[tool.setuptools.packages.find]
+include = ["tumorsim*"]
+
+[tool.setuptools.package-data]
+"tumorsim.gui" = ["static/*.html", "static/*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
