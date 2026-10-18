@@ -36,8 +36,10 @@ class Tip:
 
 
 class Vasculature:
-    def __init__(self, tissue, p: AngiogenesisParams, rng: np.random.Generator):
+    def __init__(self, tissue, p: AngiogenesisParams, rng: np.random.Generator,
+                 cap_scale: float = 1.0):
         self.tissue, self.p, self.rng = tissue, p, rng
+        self.max_tips = round(p.max_tips * cap_scale)    # see GeometryParams.cap_reference_sites
         self.original = tissue.types == VESSEL
         self.laid_at = np.full(tissue.shape, np.nan)      # time each new segment was laid
         self.vegf = np.zeros(tissue.shape)
@@ -71,7 +73,7 @@ class Vasculature:
 
     def _sprout(self, t: float, dt: float) -> None:
         p = self.p
-        if len(self.tips) >= p.max_tips:
+        if len(self.tips) >= self.max_tips:
             return
         candidates = np.argwhere(self.perfused(t) & (self.vegf >= p.sprout_threshold))
         if not len(candidates):
@@ -80,7 +82,7 @@ class Vasculature:
         vessels = self.any_vessel()
         for row in self.rng.permutation(candidates[fire]):
             site = tuple(int(v) for v in row)
-            if len(self.tips) >= p.max_tips or self._near_tip(site):
+            if len(self.tips) >= self.max_tips or self._near_tip(site):
                 continue
             self.tips.append(Tip(site, t, np.zeros(self.tissue.ndim), {site},
                                  parent=self._parent_segment(site, vessels)))

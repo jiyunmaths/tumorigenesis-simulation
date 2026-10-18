@@ -45,8 +45,10 @@ class Simulation:
         self.rng = np.random.default_rng(self.cfg.simulation.seed if seed is None else seed)
         self.tissue = make_tissue(self.cfg.geometry)
         self.micro = Microenvironment(self.tissue, self.cfg.fields)
-        self.vasc = Vasculature(self.tissue, self.cfg.angiogenesis, self.rng)
-        self.immune = ImmuneSystem(self.tissue, self.cfg.immune, self.rng)
+        ref = self.cfg.geometry.cap_reference_sites
+        self.cap_scale = self.tissue.types.size / ref if ref else 1.0
+        self.vasc = Vasculature(self.tissue, self.cfg.angiogenesis, self.rng, self.cap_scale)
+        self.immune = ImmuneSystem(self.tissue, self.cfg.immune, self.rng, self.cap_scale)
         self.pop = CellPopulation(ndim=self.tissue.ndim)
         self.grid = np.full(self.tissue.shape, -1, dtype=np.int64)
         self.chains = [np.full(len(c), -1, dtype=np.int64) for c in self.tissue.crypts]

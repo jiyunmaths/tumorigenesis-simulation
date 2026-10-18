@@ -59,6 +59,8 @@ def provenance(sim, cfg, args, seed: int) -> dict:
                  initial_tmb=sim.initial_tmb, stop_at=args.stop_at,
                  finished_day=round(sim.t / 24, 4)),
         config=as_dict(cfg),                       # fully resolved, not a YAML path
+        effective=dict(immune_max_cells=sim.immune.max_cells,   # caps after domain scaling
+                       max_tips=sim.vasc.max_tips, cap_scale=round(sim.cap_scale, 4)),
         command=" ".join(sys.argv),
         code=dict(revision=revision, dirty=bool(git("status", "--porcelain")),
                   note=None if revision else

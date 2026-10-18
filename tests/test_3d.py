@@ -108,3 +108,27 @@ def test_apc_null_crypt_milestone_ignores_slow_surface_corners():
     sim.milestones.pop("APC-null crypt", None)
     sim.recorder.update_milestones()
     assert "APC-null crypt" in sim.milestones
+
+
+def test_absolute_caps_scale_with_domain_size():
+    """Immune and sprout caps were set on the 2D section; the 3D patch scales them by its
+    number of sites, and cap_reference_sites = 0 keeps them fixed."""
+    two = Simulation(Config(), seed=0)
+    assert (two.cap_scale, two.immune.max_cells, two.vasc.max_tips) == (1.0, 400, 40)
+    three = Simulation(_cfg(), seed=0)
+    assert three.cap_scale == pytest.approx(81 * 36 * 36 / 7776)
+    assert (three.immune.max_cells, three.vasc.max_tips) == (5400, 540)
+    fixed = _cfg(cap_reference_sites=0)
+    assert Simulation(fixed, seed=0).immune.max_cells == 400
+
+
+def test_immune_neighbour_table_matches_wrap(tissue):
+    from tumorsim.immune import neighbour_table
+    table = neighbour_table(tissue)
+    rng = np.random.default_rng(0)
+    for flat in rng.integers(0, table.shape[0], 200).tolist() + [0, table.shape[0] - 1]:
+        site = np.unravel_index(flat, tissue.shape)
+        for j, o in enumerate(tissue.offsets):
+            nb = tissue.wrap(tuple(int(a) + b for a, b in zip(site, o)))
+            want = -1 if nb is None else np.ravel_multi_index(nb, tissue.shape)
+            assert table[flat, j] == want

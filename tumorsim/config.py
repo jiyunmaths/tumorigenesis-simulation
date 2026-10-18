@@ -27,6 +27,11 @@ class GeometryParams:
     # epithelial O2 matches 2D (minimum 6.9 mmHg, none below the 5 mmHg hypoxia threshold);
     # O2 above 5 mmHg changes no cell behaviour, so the higher 3D mean is immaterial.
     vessel_spacing_3d: int = 4
+    # Domain size on which the absolute caps (immune.max_cells, angiogenesis.max_tips) were
+    # calibrated: the default 2D section, 81 × 96 sites. Other domains scale the caps by
+    # their number of sites, so the 3D patch (13.5× larger) is not starved of immune cells
+    # and sprouts. 0 keeps the caps fixed.
+    cap_reference_sites: int = 7776
 
 
 @dataclass

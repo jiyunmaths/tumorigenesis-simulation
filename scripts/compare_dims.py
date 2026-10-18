@@ -11,7 +11,9 @@ occupancy and the early doubling time (before 10 % occupancy) are the size-indep
 measures. The adenoma and carcinoma milestones use fixed cell counts (30 off-layer cells
 in the lumen, 10 in the stroma, held for 48 h), which a larger crypt reaches sooner; the
 "scaled" rows raise them in proportion to crypt size (×6.8 in 3D), read from the recorded
-series. Values are median [min–max] over seeds; a seed label does not pair runs across
+series. The immune-cell and sprout caps scale with domain size (GeometryParams.
+cap_reference_sites); runs made with the caps left at their 2D values are shown as a third
+column ("3D, 2D caps") where they exist. Values are median [min–max] over seeds; a seed label does not pair runs across
 geometries.
 """
 from __future__ import annotations
@@ -27,8 +29,10 @@ ROOT = Path("outputs/evolution")
 GENOTYPES = ("APC", "APC+KRAS", "APC+KRAS+TP53+SMAD4")
 LABEL = {"APC": "APC⁻/⁻", "APC+KRAS": "APC⁻/⁻ + KRAS*",
          "APC+KRAS+TP53+SMAD4": "APC⁻/⁻ + KRAS* + TP53⁻/⁻ + SMAD4⁻/⁻"}
-CRYPT_SLOTS = {2: 92, 3: 624}
-STROMA_SITES = {2: 3152, 3: 56925}
+CRYPT_SLOTS = {2: 92, 3: 624, "3f": 624}
+STROMA_SITES = {2: 3152, 3: 56925, "3f": 56925}
+ARMS = {2: "2D (8 crypts)", 3: "3D (3 x 3 crypts)", "3f": "3D, 2D caps"}
+W = 30
 MILESTONES = ("APC-null crypt", "adenoma", "carcinoma", "angiogenesis")
 DAY = 40.0
 
@@ -36,9 +40,10 @@ DAY = 40.0
 def runs() -> dict:
     out = defaultdict(list)
     for d in sorted(ROOT.glob("control_*_seed*")):
-        m = re.fullmatch(r"control_(.+)_seed(\d+)(_3d)?", d.name)
+        m = re.fullmatch(r"control_(.+)_seed(\d+)(_3d)?(_fixedcap)?", d.name)
         if m and (d / "timeseries.npz").exists() and (d / "milestones.json").exists():
-            out[(m.group(1), 3 if m.group(3) else 2)].append(d)
+            arm = "3f" if m.group(4) else 3 if m.group(3) else 2
+            out[(m.group(1), arm)].append(d)
     return out
 
 
@@ -119,9 +124,10 @@ def main() -> None:
             ("new vessel sites", "vessels", 0), ("mean O2 off layer, mmHg", "o2_off", 1)]
     for g in GENOTYPES:
         print(f"\n{LABEL[g]}")
-        print(f"{'at day 40 unless stated':<30}{'2D (8 crypts)':>34}{'3D (3 x 3 crypts)':>34}")
+        arms = [a for a in ARMS if groups.get((g, a))]
+        print(f"{'at day 40 unless stated':<30}" + "".join(f"{ARMS[a]:>{W}}" for a in arms))
         data = {}
-        for dim in (2, 3):
+        for dim in arms:
             ms = [measure(d, dim) for d in groups.get((g, dim), [])]
             for m in ms:
                 m["tumour_rel"] = m["tumour"] / CRYPT_SLOTS[dim]
@@ -129,18 +135,18 @@ def main() -> None:
                 if m["finished"] + 1e-6 < DAY:
                     print(f"  warning: {g} {dim}D seed {m['seed']} ended at day {m['finished']:.1f}")
             data[dim] = ms
-        n = {dim: len(data[dim]) for dim in (2, 3)}
-        print(f"{'seeds':<30}{n[2]:>34}{n[3]:>34}")
+        n = {dim: len(data[dim]) for dim in arms}
+        print(f"{'seeds':<30}" + "".join(f"{n[a]:>{W}}" for a in arms))
         for m in MILESTONES:
             print(f"{m + ' (day)':<30}" + "".join(
-                milestone([x[m] for x in data[dim]], n[dim]).rjust(34) for dim in (2, 3)))
+                milestone([x[m] for x in data[dim]], n[dim]).rjust(W) for dim in arms))
             if m in ("adenoma", "carcinoma"):
                 print(f"{'  scaled threshold (day)':<30}" + "".join(
-                    milestone([x[m + '_scaled'] for x in data[dim]], n[dim]).rjust(34)
-                    for dim in (2, 3)))
+                    milestone([x[m + '_scaled'] for x in data[dim]], n[dim]).rjust(W)
+                    for dim in arms))
         for label, key, digits in rows:
-            print(f"{label:<30}" + "".join(spread([x[key] for x in data[dim]], digits).rjust(34)
-                                           for dim in (2, 3)))
+            print(f"{label:<30}" + "".join(spread([x[key] for x in data[dim]], digits).rjust(W)
+                                           for dim in arms))
 
 
 if __name__ == "__main__":
