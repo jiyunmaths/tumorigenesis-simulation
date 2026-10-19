@@ -67,16 +67,20 @@ def drivers(code: int) -> int:
     return n
 
 
-def out_dir(apc_fission: float, seed: int = 0) -> Path:
+def out_dir(apc_fission: float, seed: int = 0, tag: str = "") -> Path:
+    if tag:
+        return OUT / tag / f"seed{seed}"
     return OUT / (f"apc_fission_{apc_fission:g}" + (f"_seed{seed}" if seed else ""))
 
 
 def colon(args) -> None:
-    out = out_dir(args.apc_fission, args.seed)
+    out = out_dir(args.apc_fission, args.seed, args.tag)
     out.mkdir(parents=True, exist_ok=True)
     lesions, totals = [], dict(crypts=0, driver=0, apc_null_crypts=0)
+    initiations = []                                  # age of every lineage's first APC-null crypt
     n_batches = int(np.ceil(args.crypts / BATCH))
-    p = NicheModelParams(apc_fission_factor=args.apc_fission)
+    p = NicheModelParams(apc_fission_factor=args.apc_fission, apc_fission_sigma=args.apc_sigma,
+                         lesion_saturation_crypts=args.saturation)
     for b in range(n_batches):
         n = min(BATCH, args.crypts - b * BATCH)
         pop = NichePopulation(n, p, seed=1000 + 100 * args.seed + b)
@@ -85,6 +89,7 @@ def colon(args) -> None:
             pop.run(1.0)
             for lin in pop.lesions():
                 first_seen.setdefault(lin, year)
+        initiations += [float(a) for a in first_seen.values()]
         for lin, crypts in pop.lesions().items():
             n_drv = np.array([max(drivers(x) for x in pop.geno[c]) for c in crypts])
             lead = int(crypts[np.argmax(n_drv)])
@@ -101,7 +106,9 @@ def colon(args) -> None:
     lesions.sort(key=lambda x: -x["crypts"])
     for i, l in enumerate(lesions):
         l["index"] = i
-    res = dict(age=args.age, apc_fission=args.apc_fission, seed=args.seed, **totals, lesions=lesions,
+    res = dict(age=args.age, apc_fission=args.apc_fission, apc_sigma=args.apc_sigma,
+               saturation=args.saturation, seed=args.seed, **totals,
+               initiations=sorted(initiations), lesions=lesions,
                mutation=str(human_mutation()))
     (out / "colon.json").write_text(json.dumps(res, indent=1))
     sizes = np.array([l["crypts"] for l in lesions])
@@ -111,23 +118,90 @@ def colon(args) -> None:
 
 
 # ---------------------------------------------------------------- lesions
-def initiation_ages() -> np.ndarray:
-    """Ages at which APC-null crypts arose in one colon without APC-driven fission (the
-    first hybrid run): crypts then hardly ever disappear, so these are close to the true
-    initiation times. 28 per colon by age 60."""
+def initiation_ages() -> tuple[np.ndarray, float]:
+    """Pooled initiation ages (the age each lineage's first crypt became APC-null) and the
+    mean number per colon, from colons run without APC-driven fission
+    (`colon --tag initiations`). Falls back to the first hybrid run (one colon, to 60)."""
+    runs = sorted((OUT / "initiations").glob("seed*/colon.json"))
+    if runs:
+        cols = [json.loads(f.read_text()) for f in runs]
+        ages = np.concatenate([c["initiations"] for c in cols])
+        return ages, len(ages) / len(cols)
     col = json.loads((OUT / "first_run_no_apc_fission" / "colon.json").read_text())
-    return np.array([l["arose_by_age"] for l in col["lesions"]], float)
+    ages = np.array([l["arose_by_age"] for l in col["lesions"]], float)
+    return ages, float(len(ages))
+
+
+def draw_lesions(colons: int, multiplier: float, rng) -> tuple[np.ndarray, np.ndarray]:
+    """Start ages and colon labels: a Poisson number of lesions per colon (mean scaled by
+    the initiation multiplier), each with an age drawn from the pooled initiations."""
+    ages, per_colon = initiation_ages()
+    counts = rng.poisson(multiplier * per_colon, colons)
+    start = rng.choice(ages, counts.sum()) - rng.random(counts.sum())    # within the year
+    return start, np.repeat(np.arange(colons), counts)
+
+
+def growth_fit() -> dict:
+    """Fitted growth and initiation multiplier (fitgrowth), or the defaults."""
+    f = OUT / "growth_fit.json"
+    if f.exists():
+        return json.loads(f.read_text())["best"]
+    p = NicheModelParams()
+    return dict(factor=p.apc_fission_factor, sigma=p.apc_fission_sigma,
+                saturation=p.lesion_saturation_crypts, multiplier=1.0)
+
+
+def fitgrowth(args) -> None:
+    """Grid fit of growth (factor, spread, saturation) and the initiation multiplier to
+    screening prevalence by decade, with the fast size model; 2 × `colons` colons each."""
+    import itertools
+    from tumorsim.niche_model import lesion_sizes
+    ages = tuple(DATA_ADV)
+    grid = json.loads(args.grid) if args.grid else dict(
+        factor=(3, 4, 6, 8, 12), sigma=(0.6, 1.0, 1.4), saturation=(800, 1500, 3000),
+        multiplier=(0.5, 0.75, 1.0, 1.5, 2.0, 3.0))
+    res = []
+    for factor, sigma, sat, mult in itertools.product(*grid.values()):
+        p = NicheModelParams(apc_fission_factor=factor, apc_fission_sigma=sigma,
+                             lesion_saturation_crypts=sat)
+        adv, anyp = [], []
+        for rep_ in range(2):
+            rng = np.random.default_rng(10 + rep_)
+            start, colon_of = draw_lesions(args.colons, mult, rng)
+            S = lesion_sizes(start, ages, p, seed=20 + rep_)
+            prev = lambda m: np.bincount(colon_of[m], minlength=args.colons).astype(bool).mean()  # noqa: E731
+            adv.append([prev(s >= ADVANCED) for s in S])
+            anyp.append([prev(s >= ADENOMA) for s in S])
+        adv, anyp = dict(zip(ages, np.mean(adv, 0))), dict(zip(ages, np.mean(anyp, 0)))
+        loss = sum(((adv[a] - t) / (0.3 * t + 0.005)) ** 2 for a, t in DATA_ADV.items())
+        loss += sum(((anyp[a] - t) / (0.3 * t + 0.005)) ** 2 for a, t in DATA_ANY.items())
+        res.append(dict(loss=float(loss), factor=factor, sigma=sigma, saturation=sat,
+                        multiplier=mult, advanced={str(a): float(v) for a, v in adv.items()},
+                        any={str(a): float(v) for a, v in anyp.items()}))
+    res.sort(key=lambda r: r["loss"])
+    ages0, per_colon = initiation_ages()
+    (OUT / "growth_fit.json").write_text(json.dumps(dict(
+        best=res[0], top=res[:10], grid=grid, initiations_per_colon=per_colon,
+        initiations=len(ages0), targets=dict(advanced=DATA_ADV, any=DATA_ANY)), indent=1))
+    print(f"{len(ages0)} pooled initiations, {per_colon:.1f} per colon by 80")
+    for r in res[:8]:
+        print(f"{r['loss']:6.2f}  factor {r['factor']:3g} sigma {r['sigma']:.1f} K {r['saturation']:5g} "
+              f"initiation x{r['multiplier']:g} | advanced " + " ".join(f"{v:.3f}" for v in r["advanced"].values())
+              + " | any " + " ".join(f"{v:.2f}" for v in r["any"].values()))
+    print("targets: advanced " + " ".join(f"{v:.3f}" for v in DATA_ADV.values())
+          + " | any " + " ".join(f"{v:.2f}" for v in DATA_ANY.values()))
 
 
 def lesions_cmd(args) -> None:
     """Many colons' worth of lesions, each grown crypt by crypt from one APC-null crypt."""
     from tumorsim.niche_model import LesionPopulation
-    ages = initiation_ages()
+    fit = growth_fit()
     rng = np.random.default_rng(args.seed)
-    per_colon = len(ages)
-    start = rng.choice(ages, size=per_colon * args.colons) - rng.random(per_colon * args.colons)
-    colon_of = np.repeat(np.arange(args.colons), per_colon)
-    les = LesionPopulation(start, NicheModelParams(apc_fission_factor=args.apc_fission),
+    start, colon_of = draw_lesions(args.colons, fit["multiplier"], rng)
+    per_colon = len(start) / args.colons
+    les = LesionPopulation(start, NicheModelParams(apc_fission_factor=fit["factor"],
+                                                   apc_fission_sigma=fit["sigma"],
+                                                   lesion_saturation_crypts=fit["saturation"]),
                            seed=args.seed)
     rows = []
     for age in (45, 55, 65, 75, 80):
@@ -154,10 +228,10 @@ def lesions_cmd(args) -> None:
         if per_lesion[lesion] <= 10:                  # a few crypts from every lesion
             adv.append(dict(lesion=lesion, niche=[int(x) for x in les.geno[i]],
                             genotypes=[describe(x) for x in les.geno[i]]))
-    out = out_dir(args.apc_fission) / "lesions.json"
+    out = OUT / "lesions" / "lesions.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(dict(colons=args.colons, lesions_per_colon=per_colon,
-                                   apc_fission=args.apc_fission, by_age=rows,
+                                   growth=fit, by_age=rows,
                                    advanced_crypts=adv[:200]), indent=1))
     print(f"{sum(per_lesion.values())} crypts in {len(per_lesion)} lesions hold APC loss plus KRAS "
           f"at age 80; saved up to 10 per lesion to {out}")
@@ -165,7 +239,7 @@ def lesions_cmd(args) -> None:
 
 def advanced(args) -> None:
     """Spatial phase for a crypt carrying APC loss and KRAS, from the lesion simulation."""
-    out = out_dir(args.apc_fission)
+    out = OUT / "lesions"
     crypt = json.loads((out / "lesions.json").read_text())["advanced_crypts"][args.index]
     cfg = Config.from_yaml("configs/human_2d.yaml")
     cfg.geometry.n_crypts = 3
@@ -204,26 +278,27 @@ def agecurve(args) -> None:
     import matplotlib.pyplot as plt
     from tumorsim.niche_model import lesion_sizes
 
-    ages0 = initiation_ages()
     ages = np.arange(40, 81, 2.5)
-    fits = {"one growth rate (20×)": NicheModelParams(apc_fission_factor=20.0, apc_fission_sigma=0.0,
-                                                       lesion_saturation_crypts=float("inf")),
-            "fitted: variable, saturating": NicheModelParams()}
+    fit = growth_fit()
+    fits = {"one growth rate (20×)": (NicheModelParams(apc_fission_factor=20.0, apc_fission_sigma=0.0,
+                                                        lesion_saturation_crypts=float("inf")), 1.0),
+            "fitted: variable, saturating": (NicheModelParams(
+                apc_fission_factor=fit["factor"], apc_fission_sigma=fit["sigma"],
+                lesion_saturation_crypts=fit["saturation"]), fit["multiplier"])}
     curves = {}
-    for name, p in fits.items():
+    for name, (p, mult) in fits.items():
         any_c, adv_c = [], []
         for rep_ in range(4):                         # 4 × 300 colons
             rng = np.random.default_rng(100 + rep_)
-            C, per = 300, len(ages0)
-            start = rng.choice(ages0, per * C) - rng.random(per * C)
-            colon = np.repeat(np.arange(C), per)
+            C = 300
+            start, colon = draw_lesions(C, mult, rng)
             S = lesion_sizes(start, ages, p, seed=200 + rep_)
             prev = lambda m: np.bincount(colon[m], minlength=C).astype(bool).mean()   # noqa: E731
             any_c.append([prev(s >= ADENOMA) for s in S])
             adv_c.append([prev(s >= ADVANCED) for s in S])
         curves[name] = (np.mean(any_c, 0), np.mean(adv_c, 0))
-    full = json.loads((out_dir(6.0) / "lesions.json").read_text())["by_age"] \
-        if (out_dir(6.0) / "lesions.json").exists() else []
+    full = json.loads((OUT / "lesions" / "lesions.json").read_text())["by_age"] \
+        if (OUT / "lesions" / "lesions.json").exists() else []
 
     ink, muted, grid = "#0b0b0b", "#52514e", "#e4e3df"
     colours = {"one growth rate (20×)": "#eb6834", "fitted: variable, saturating": "#2a78d6"}
@@ -319,6 +394,9 @@ def main() -> None:
     c.add_argument("--age", type=int, default=60)
     c.add_argument("--apc-fission", type=float, default=10.0)
     c.add_argument("--seed", type=int, default=0, help="colon (each seed is a new colon)")
+    c.add_argument("--apc-sigma", type=float, default=NicheModelParams().apc_fission_sigma)
+    c.add_argument("--saturation", type=float, default=NicheModelParams().lesion_saturation_crypts)
+    c.add_argument("--tag", default="", help="output folder outputs/hybrid/<tag>/seed<n>")
     s = sub.add_parser("spatial")
     s.add_argument("--index", type=int, required=True)
     s.add_argument("--days", type=int, default=90)
@@ -334,9 +412,12 @@ def main() -> None:
     ad.add_argument("--apc-fission", type=float, default=6.0)
     sub.add_parser("summary")
     sub.add_parser("agecurve")
+    fg = sub.add_parser("fitgrowth")
+    fg.add_argument("--colons", type=int, default=300)
+    fg.add_argument("--grid", default="", help='JSON, e.g. {"factor": [2, 3], "sigma": [1.4], ...}')
     args = ap.parse_args()
     {"colon": colon, "spatial": spatial, "lesions": lesions_cmd, "advanced": advanced,
-     "summary": summary, "agecurve": agecurve}[args.cmd](args)
+     "summary": summary, "agecurve": agecurve, "fitgrowth": fitgrowth}[args.cmd](args)
 
 
 if __name__ == "__main__":

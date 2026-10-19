@@ -86,11 +86,12 @@ class NicheModelParams:
     # with median apc_fission_factor and spread apc_fission_sigma, and fission slows as the
     # lesion grows, by 1 / (1 + crypts / lesion_saturation_crypts). The three were fitted
     # to screening prevalence by age decade (advanced adenoma 2, 4.5, 7.8, 9.5 % in the
-    # 40s–70s; any adenoma 12 and 18 % in the 40s and 50s; docs/human_calibration.md).
+    # 40s–70s; any adenoma 12 and 18 % in the 40s and 50s; docs/human_calibration.md),
+    # jointly with an initiation-rate multiplier of 0.5 used by scripts/run_hybrid.py.
     # One fixed factor (20) gave 0 % adenomas at 50 and 93 % at 80.
-    apc_fission_factor: float = 6.0
-    apc_fission_sigma: float = 1.0
-    lesion_saturation_crypts: float = 1500.0
+    apc_fission_factor: float = 3.0
+    apc_fission_sigma: float = 1.4
+    lesion_saturation_crypts: float = 800.0
     # Per-allele mutation probabilities per stem-cell division, from the genome-wide rate
     # (see HUMAN_RATES_PER_YEAR). Nicholson et al.'s marker-gene rate, 4.44e-6 per
     # division, predicts 15 % of crypts with a fixed driver by age 50 (observed ≈ 1 %).
