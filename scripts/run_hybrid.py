@@ -52,9 +52,10 @@ def describe(code: int) -> str:
 
 
 # ---------------------------------------------------------------- colon
-SIZES = (1, 10, 100, 1000, 4000)          # lesion size thresholds, in crypts
-# Rough crypt counts: crypts sit about 70 µm apart (≈ 2 × 10^4 per cm²), so a 2 mm
-# adenoma covers ≈ 600 crypts, a 5 mm one ≈ 4,000 and a 1 cm one ≈ 16,000.
+SIZES = (1, 10, 100, 600, 10_000)         # lesion size thresholds, in crypts
+# Rough crypt counts, uncertain within about a factor of 2: crypts sit 70–90 µm apart
+# (≈ 1.3–2 × 10^4 per cm²), so a 2 mm adenoma covers ≈ 600 crypts and a 1 cm one ≈ 10^4.
+ADENOMA, ADVANCED = 600, 10_000
 
 
 def drivers(code: int) -> int:
@@ -129,7 +130,7 @@ def lesions_cmd(args) -> None:
     les = LesionPopulation(start, NicheModelParams(apc_fission_factor=args.apc_fission),
                            seed=args.seed)
     rows = []
-    for age in (40, 50, 60, 70, 80):
+    for age in (45, 55, 65, 75, 80):
         les.run(age)
         sizes = les.sizes()
         ev = lambda name: np.array([les.first.get((i, name), np.inf) <= age        # noqa: E731
@@ -137,25 +138,29 @@ def lesions_cmd(args) -> None:
         per_colon_any = lambda m: float(np.mean([m[colon_of == c].any()             # noqa: E731
                                                  for c in range(args.colons)]))
         rows.append(dict(age=age, crypts=int(sizes.sum()),
-                         adenoma_600=per_colon_any(sizes >= 600) * 1.0,
-                         mean_adenomas_600=float((sizes >= 600).sum() / args.colons),
-                         advanced_16000=per_colon_any(sizes >= 16000),
+                         adenoma=per_colon_any(sizes >= ADENOMA),
+                         adenomas_per_person=float((sizes >= ADENOMA).sum() / args.colons),
+                         advanced=per_colon_any(sizes >= ADVANCED),
                          kras=per_colon_any(ev("KRAS")), tp53=per_colon_any(ev("TP53-/-")),
                          smad4=per_colon_any(ev("SMAD4-/-"))))
         print(f"age {age}: " + ", ".join(f"{k} {v:.3g}" for k, v in rows[-1].items() if k != "age"),
               flush=True)
     # crypts with APC + a second driver, for the spatial phase
     kras_bits = bit("KRAS", 0)
-    adv = []
+    adv, per_lesion = [], {}
     for i in np.flatnonzero((les.geno & kras_bits).any(axis=1) & ((les.geno & APC_NULL) == APC_NULL).all(axis=1)):
-        adv.append(dict(lesion=int(les.lesion[i]), niche=[int(x) for x in les.geno[i]],
-                        genotypes=[describe(x) for x in les.geno[i]]))
+        lesion = int(les.lesion[i])
+        per_lesion[lesion] = per_lesion.get(lesion, 0) + 1
+        if per_lesion[lesion] <= 10:                  # a few crypts from every lesion
+            adv.append(dict(lesion=lesion, niche=[int(x) for x in les.geno[i]],
+                            genotypes=[describe(x) for x in les.geno[i]]))
     out = out_dir(args.apc_fission) / "lesions.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(dict(colons=args.colons, lesions_per_colon=per_colon,
                                    apc_fission=args.apc_fission, by_age=rows,
                                    advanced_crypts=adv[:200]), indent=1))
-    print(f"{len(adv)} crypts hold APC loss plus KRAS at age 80; saved up to 200 to {out}")
+    print(f"{sum(per_lesion.values())} crypts in {len(per_lesion)} lesions hold APC loss plus KRAS "
+          f"at age 80; saved up to 10 per lesion to {out}")
 
 
 def advanced(args) -> None:
@@ -182,6 +187,69 @@ def advanced(args) -> None:
     (out / "advanced" / f"crypt{args.index:03d}.json").write_text(json.dumps(res))
     print(f"advanced crypt {args.index} ({sorted(set(crypt['genotypes']))}): {res['lumen']} cells "
           f"in the lumen, {res['stroma']} in the stroma, milestones {sorted(res['milestones'])}")
+
+
+# ---------------------------------------------------------------- age curve
+# Screening colonoscopy, sex-averaged prevalence by age decade (docs/human_calibration.md):
+# advanced adenoma 40s ≈ 2 % (Korean, Israeli, US cohorts), 50s ≈ 4.5 % (Ferlitsch et al.
+# 2011; Bavarian screening 55–59), 60s ≈ 7.8 %, 70s ≈ 9.5 % (Bavarian screening, PLoS ONE
+# 2011, 180,904 screening colonoscopies); any adenoma 40s ≈ 12 %, 50s ≈ 18 %.
+DATA_ADV = {45: 0.02, 55: 0.045, 65: 0.078, 75: 0.095}
+DATA_ANY = {45: 0.12, 55: 0.18}
+
+
+def agecurve(args) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from tumorsim.niche_model import lesion_sizes
+
+    ages0 = initiation_ages()
+    ages = np.arange(40, 81, 2.5)
+    fits = {"one growth rate (20×)": NicheModelParams(apc_fission_factor=20.0, apc_fission_sigma=0.0,
+                                                       lesion_saturation_crypts=float("inf")),
+            "fitted: variable, saturating": NicheModelParams()}
+    curves = {}
+    for name, p in fits.items():
+        any_c, adv_c = [], []
+        for rep_ in range(4):                         # 4 × 300 colons
+            rng = np.random.default_rng(100 + rep_)
+            C, per = 300, len(ages0)
+            start = rng.choice(ages0, per * C) - rng.random(per * C)
+            colon = np.repeat(np.arange(C), per)
+            S = lesion_sizes(start, ages, p, seed=200 + rep_)
+            prev = lambda m: np.bincount(colon[m], minlength=C).astype(bool).mean()   # noqa: E731
+            any_c.append([prev(s >= ADENOMA) for s in S])
+            adv_c.append([prev(s >= ADVANCED) for s in S])
+        curves[name] = (np.mean(any_c, 0), np.mean(adv_c, 0))
+    full = json.loads((out_dir(6.0) / "lesions.json").read_text())["by_age"] \
+        if (out_dir(6.0) / "lesions.json").exists() else []
+
+    ink, muted, grid = "#0b0b0b", "#52514e", "#e4e3df"
+    colours = {"one growth rate (20×)": "#eb6834", "fitted: variable, saturating": "#2a78d6"}
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4), constrained_layout=True)
+    for ax, k, data, title in ((axes[0], 0, DATA_ANY, "Any adenoma (≥ ≈ 2 mm, 600 crypts)"),
+                                (axes[1], 1, DATA_ADV, "Advanced adenoma (≥ ≈ 1 cm, 10⁴ crypts)")):
+        for name, c in curves.items():
+            ax.plot(ages, 100 * c[k], color=colours[name], lw=2, label=f"model, {name}")
+        if full:
+            key = "adenoma" if k == 0 else "advanced"
+            ax.plot([r["age"] for r in full], [100 * r[key] for r in full], "s", color="#2a78d6",
+                    mfc="white", ms=6, label="full lesion simulation (fitted)")
+        ax.plot(list(data), [100 * v for v in data.values()], "o", color=ink, ms=7,
+                label="screening colonoscopy")
+        ax.set_title(title, fontsize=10, color=ink, loc="left")
+        ax.set_xlabel("age (years)", color=muted)
+        ax.set_ylabel("people with at least one, %", color=muted)
+        ax.grid(True, color=grid, lw=0.8)
+        ax.set_axisbelow(True)
+        for sp in ("top", "right"):
+            ax.spines[sp].set_visible(False)
+        ax.tick_params(colors=muted, labelsize=8)
+    axes[0].legend(fontsize=8, frameon=False, loc="upper left")
+    fig_path = Path("docs/figures/adenoma_age_curve.png")
+    fig.savefig(fig_path, dpi=140)
+    print(f"wrote {fig_path}")
 
 
 # ---------------------------------------------------------------- spatial
@@ -258,16 +326,17 @@ def main() -> None:
     s.add_argument("--seed", type=int, default=0)
     le = sub.add_parser("lesions")
     le.add_argument("--colons", type=int, default=100)
-    le.add_argument("--apc-fission", type=float, default=20.0)
+    le.add_argument("--apc-fission", type=float, default=6.0)
     le.add_argument("--seed", type=int, default=0)
     ad = sub.add_parser("advanced")
     ad.add_argument("--index", type=int, required=True)
     ad.add_argument("--days", type=int, default=90)
-    ad.add_argument("--apc-fission", type=float, default=20.0)
+    ad.add_argument("--apc-fission", type=float, default=6.0)
     sub.add_parser("summary")
+    sub.add_parser("agecurve")
     args = ap.parse_args()
     {"colon": colon, "spatial": spatial, "lesions": lesions_cmd, "advanced": advanced,
-     "summary": summary}[args.cmd](args)
+     "summary": summary, "agecurve": agecurve}[args.cmd](args)
 
 
 if __name__ == "__main__":

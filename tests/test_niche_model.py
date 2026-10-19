@@ -87,7 +87,8 @@ def test_seed_abm_hands_a_niche_to_the_agent_model():
 
 
 def test_apc_null_crypts_grow_into_lesions_by_fission():
-    p = NicheModelParams(fission_per_year=0.01, apc_fission_factor=50.0)
+    p = NicheModelParams(fission_per_year=0.01, apc_fission_factor=50.0, apc_fission_sigma=0.0,
+                         lesion_saturation_crypts=float("inf"))
     pop = NichePopulation(20_000, p, seed=5)
     pop.geno[:10] = APC_NULL                                    # 10 one-crypt lesions
     pop.run(10.0, mutation=False)
@@ -99,10 +100,35 @@ def test_apc_null_crypts_grow_into_lesions_by_fission():
 
 def test_lesions_grow_from_one_crypt_and_can_be_lost():
     from tumorsim.niche_model import LesionPopulation
-    p = NicheModelParams(fission_per_year=0.01, apc_fission_factor=50.0)
+    p = NicheModelParams(fission_per_year=0.01, apc_fission_factor=50.0, apc_fission_sigma=0.0,
+                         lesion_saturation_crypts=float("inf"))
     les = LesionPopulation(np.zeros(200), p, seed=6)
     les.run(10.0)
     sizes = les.sizes()
     assert sizes.max() > 50 and np.median(sizes) > 20          # e^(0.5·10) ≈ 150 on average
     assert ((les.geno & APC_NULL) == APC_NULL).all()            # every lesion crypt APC-null
     assert len(sizes) == 200 and sizes.sum() == len(les.geno)
+
+
+
+def test_saturating_growth_makes_lesions_plateau():
+    from tumorsim.niche_model import lesion_sizes
+    p = NicheModelParams(fission_per_year=0.02, apc_fission_factor=50.0, apc_fission_sigma=0.0,
+                         lesion_saturation_crypts=100.0)
+    early, late = lesion_sizes(np.zeros(400), (30, 60), p, seed=7)
+    # births f·a/(1 + n/K) balance losses f at n = K(a − 1) ≈ 4,900, approached slowly;
+    # without saturation the net rate f(a − 1) ≈ 1 per year would grow them e^30-fold
+    assert np.median(late[late > 0]) < 4900
+    assert np.median(late[late > 0]) < 2 * np.median(early[early > 0])
+
+
+def test_fast_size_model_agrees_with_the_lesion_simulation():
+    from tumorsim.niche_model import LesionPopulation, lesion_sizes
+    p = NicheModelParams(fission_per_year=0.02, apc_fission_factor=20.0, apc_fission_sigma=0.5,
+                         lesion_saturation_crypts=500.0)
+    les = LesionPopulation(np.zeros(300), p, seed=8)
+    les.run(15.0)
+    full = les.sizes()
+    fast = lesion_sizes(np.zeros(300), (15.0,), p, seed=9)[0]
+    assert np.mean(fast) == pytest.approx(np.mean(full), rel=0.25)
+    assert np.mean(fast == 0) == pytest.approx(np.mean(full == 0), abs=0.08)

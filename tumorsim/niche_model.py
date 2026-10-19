@@ -81,11 +81,16 @@ class NicheModelParams:
     kras_fission_factor: float = 10.0     # Nicholson 2018: KRAS needs ~10x lateral expansion
     # Fission of APC-null crypts relative to normal. Baker et al. 2014 found adenoma
     # crypts dividing "at least an order of magnitude" faster (their normal-crypt rate was
-    # later corrected to 0.009 per year; the adenoma value was not re-estimated). 20 is
-    # calibrated: one colon (10^7 crypts) then holds ≈ 0.5 adenomas of ≥ 600 crypts
-    # (≈ 2 mm) at age 60, against 0.15–0.4 per person found at screening colonoscopy at
-    # 50–59; 25 gives 2.5 and 10 gives none (scripts/run_hybrid.py).
-    apc_fission_factor: float = 20.0
+    # later corrected to 0.009 per year; the adenoma value was not re-estimated).
+    # Variable and saturating lesion growth: each lesion draws its own factor, log-normal
+    # with median apc_fission_factor and spread apc_fission_sigma, and fission slows as the
+    # lesion grows, by 1 / (1 + crypts / lesion_saturation_crypts). The three were fitted
+    # to screening prevalence by age decade (advanced adenoma 2, 4.5, 7.8, 9.5 % in the
+    # 40s–70s; any adenoma 12 and 18 % in the 40s and 50s; docs/human_calibration.md).
+    # One fixed factor (20) gave 0 % adenomas at 50 and 93 % at 80.
+    apc_fission_factor: float = 6.0
+    apc_fission_sigma: float = 1.0
+    lesion_saturation_crypts: float = 1500.0
     # Per-allele mutation probabilities per stem-cell division, from the genome-wide rate
     # (see HUMAN_RATES_PER_YEAR). Nicholson et al.'s marker-gene rate, 4.44e-6 per
     # division, predicts 15 % of crypts with a fixed driver by age 50 (observed ≈ 1 %).
@@ -240,6 +245,9 @@ class NichePopulation:
         self.geno = np.full((n_crypts, n), germline, dtype=np.int64)
         self.clone = np.arange(n_crypts * n, dtype=np.int64).reshape(n_crypts, n)
         self.lineage = np.arange(n_crypts, dtype=np.int64)    # copied on crypt fission
+        # each lineage's APC fission factor, used if it becomes an APC-null lesion
+        self.factor = self.p.apc_fission_factor * np.exp(
+            self.p.apc_fission_sigma * self.rng.standard_normal(n_crypts))
         self.t = 0.0
         self.fissions = 0
 
@@ -268,8 +276,14 @@ class NichePopulation:
         kras = ((self.geno & (bit("KRAS", 0) | bit("KRAS", 1))) != 0).mean(axis=1)
         apc_null_bits = bit("APC", 0) | bit("APC", 1)
         apc = ((self.geno & apc_null_bits) == apc_null_bits).mean(axis=1)
-        rate = (p.fission_per_year * (1 + (p.apc_fission_factor - 1) * apc)
-                * (1 + (p.kras_fission_factor - 1) * kras))
+        boost = np.ones(len(apc))
+        lesion = np.flatnonzero(apc > 0)
+        if len(lesion):                               # only APC-carrying crypts are boosted
+            lin = self.lineage[lesion]
+            size = np.bincount(lin, weights=apc[lesion] == 1, minlength=len(self.lineage))[lin]
+            boost[lesion] = (1 + (self.factor[lin] - 1) * apc[lesion]) / (
+                1 + size / p.lesion_saturation_crypts)
+        rate = p.fission_per_year * boost * (1 + (p.kras_fission_factor - 1) * kras)
         divide = np.flatnonzero(self.rng.random(len(rate)) < -np.expm1(-rate * dt))
         if len(divide):
             lost = self.rng.integers(0, len(rate), len(divide))
@@ -339,6 +353,8 @@ class LesionPopulation:
         self.rng = np.random.default_rng(seed)
         _seed(seed)
         self.start = np.asarray(start_ages, float)
+        self.factor = self.p.apc_fission_factor * np.exp(
+            self.p.apc_fission_sigma * self.rng.standard_normal(len(self.start)))
         n = self.p.n_stem
         self.geno = np.empty((0, n), np.int64)
         self.clone = np.empty((0, n), np.int64)
@@ -374,7 +390,9 @@ class LesionPopulation:
         kras = ((self.geno & (bit("KRAS", 0) | bit("KRAS", 1))) != 0).mean(axis=1)
         apc_null_bits = bit("APC", 0) | bit("APC", 1)
         apc = ((self.geno & apc_null_bits) == apc_null_bits).mean(axis=1)
-        rate = (p.fission_per_year * (1 + (p.apc_fission_factor - 1) * apc)
+        size = np.bincount(self.lesion, minlength=len(self.start))[self.lesion]
+        rate = (p.fission_per_year * (1 + (self.factor[self.lesion] - 1) * apc)
+                / (1 + size / p.lesion_saturation_crypts)
                 * (1 + (p.kras_fission_factor - 1) * kras))
         grow = self.rng.random(len(rate)) < -np.expm1(-rate * dt)
         lost = self.rng.random(len(rate)) < -np.expm1(-p.fission_per_year * dt)
@@ -394,3 +412,30 @@ class LesionPopulation:
     def sizes(self) -> np.ndarray:
         """Crypts per lesion (0 for lesions lost or not yet started)."""
         return np.bincount(self.lesion, minlength=len(self.start))
+
+
+def lesion_sizes(start_ages, ages, p: NicheModelParams | None = None, seed: int = 0,
+                 dt: float = 0.05) -> np.ndarray:
+    """Lesion sizes (crypts) at each of `ages`, from the size process alone: a birth–death
+    process per lesion with births (fissions) at f·a_i/(1 + n/K) per crypt and losses at f
+    per crypt, as in LesionPopulation but without the stem cells inside the crypts. Fast
+    enough to fit the growth parameters; returns an (len(ages), lesions) array."""
+    p = p or NicheModelParams()
+    rng = np.random.default_rng(seed)
+    start = np.asarray(start_ages, float)
+    a = p.apc_fission_factor * np.exp(p.apc_fission_sigma * rng.standard_normal(len(start)))
+    f, K = p.fission_per_year, p.lesion_saturation_crypts
+    n = np.zeros(len(start), np.int64)
+    out, t = [], 0.0
+    for age in ages:
+        while t < age - 1e-9:
+            h = min(dt, age - t)
+            n[(start >= t) & (start < t + h)] = 1
+            live = n > 0
+            birth = f * a[live] / (1 + n[live] / K)
+            n[live] += rng.poisson(np.minimum(n[live] * birth * h, 1e7))
+            n[live] = np.minimum(n[live], 10_000_000)       # a lesion cannot outgrow the colon
+            n[live] -= rng.binomial(n[live], -np.expm1(-f * h))
+            t += h
+        out.append(n.copy())
+    return np.array(out)
