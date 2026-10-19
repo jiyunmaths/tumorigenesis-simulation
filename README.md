@@ -632,6 +632,7 @@ immune parameters were calibrated in either geometry.
 | 3 | Immune cells (CD8 T / NK): mutation burden, chemokine, killing, B2M / PD-L1 evasion | done (basic) |
 | 4 | VEGF from hypoxic cells, sprouting, tip migration, perfusion of new vessels | done (basic) |
 | 5 | 3D crypt patch: sheet epithelium, matrix-free fields, 3D GUI view, driver controls | done (basic) |
+| 6 | Human calibration: human 2D section (Potten profile, 7-cell niche, λ = 1.3/yr, emergent APC/KRAS niche advantage) and a per-crypt niche model for decades ([docs/human_calibration.md](docs/human_calibration.md)) | in progress |
 
 ## Usage
 

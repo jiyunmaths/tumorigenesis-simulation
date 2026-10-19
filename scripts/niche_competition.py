@@ -204,8 +204,15 @@ def analyse(args) -> None:
 def rates(args) -> None:
     """Divisions per niche cell per day, and the share placed off the layer, with whole
     niches seeded: crypt 0 wild type, 1 APC⁻/⁻, 2 KRAS*, 3 APC⁻/⁻ + KRAS*."""
-    arms = {0: [], 1: ["APC"], 2: ["KRAS"], 3: ["APC", "KRAS"]}
-    cfg = Config.from_yaml(CONFIG[args.dim])
+    arms = {0: [], 1: ["APC"], 2: ["KRAS"], 3: ["APC", "KRAS"], 4: ["TP53"]}
+    cfg = Config.from_yaml(args.config or CONFIG[args.dim])
+    cfg.mutation.mu = 0.0
+    for item in args.set:
+        path, _, value = item.partition("=")
+        section, key = path.split(".")
+        setattr(getattr(cfg, section), key, type(getattr(getattr(cfg, section), key))(value))
+    if cfg.geometry.dim == 2:
+        cfg.geometry.n_crypts = max(cfg.geometry.n_crypts, len(arms))
     for seed in (1, 2):
         sim = Simulation(cfg, seed=seed, initial_genotypes={k: g for k, g in arms.items() if g})
         sim.run(48)
@@ -253,6 +260,8 @@ def main() -> None:
     ra = sub.add_parser("rates")
     ra.add_argument("--dim", type=int, choices=(2, 3), required=True)
     ra.add_argument("--days", type=float, default=10.0)
+    ra.add_argument("--config", default=None)
+    ra.add_argument("--set", nargs="*", default=[], metavar="SECTION.KEY=VALUE")
     args = ap.parse_args()
     {"run": run, "analyse": analyse, "rates": rates}[args.cmd](args)
 

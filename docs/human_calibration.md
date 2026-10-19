@@ -105,11 +105,57 @@ human rate of 1.3 replacements per year a single fixation takes years to simulat
 * Not yet done: the 3D patch at human size, crypt fission, physiological mutation rates
   and the per-crypt model for long time scales.
 
+## Hybrid time scale: the per-crypt niche model
+
+`tumorsim/niche_model.py` keeps, for each crypt, only the genotypes of its 7 stem cells
+and simulates them exactly (Gillespie, numba) over decades: 2 million crypts × 80 years in
+a few minutes. Stem cell j replaces a neighbour at rate λ·w_j (λ = 1.3 per year), with
+fitness w = P_R / (1 − P_R) taken from the calibrated agent model (APC⁻/⁻ 2.43, KRAS* 2.56,
+TP53⁻/⁻ 1.33, each relative to its wild-type control). Mutations arise at each stem-cell
+division (108 per year in the agent model; mutants divide faster, by the agent model's
+measured factors). Crypt fission is 0.7 % per year, 10× for KRAS. A crypt reaching a
+chosen state can be handed to the agent model with `seed_abm`, which maps the 7 niche
+genotypes onto the 7-slot niche of the human 2D section. `scripts/run_niche_model.py`
+makes the checks below; tests in `tests/test_niche_model.py` (including the exact
+fixation probability of the biased Moran ring).
+
+![Niche model checks](figures/niche_model.png)
+
+| Check | Model | Data |
+|---|---|---|
+| Neutral conversion, ring niche | median 5.2 y, 90 % by 11.5 y | Nicholson 2018: 6.3 y, 13 y |
+| Neutral conversion, line niche (2D agent model) | median 11.0 y, 90 % by 26.2 y | — |
+| Crypts with a fixed hit in APC, KRAS, TP53 or SMAD4 at age 50 | 0.08 % | Lee-Six 2019: ≈ 1 %, all driver genes |
+| APC-null crypts per colon (10⁷ crypts), age 50–80 | ≈ 35 (95 % CI 14–72; 7 crypts of 2 × 10⁶) | — |
+
+**Ring vs line.** On a ring, the inferred λ reproduces Nicholson's conversion times, which
+is a consistency check (λ was inferred under that model). The line-shaped niche of the 2D
+agent model converts about twice as slowly at the same λ; matching the observed times
+there needs λ ≈ 2.6 per year (inside Nicholson's interval, 0.65–2.7), i.e. a niche
+replacement probability of about 0.06 instead of 0.03. The niche model uses the ring.
+
+**Mutation rates.** Nicholson et al.'s measured rate for losing a marker gene, 4.44 × 10⁻⁶
+per division, predicts 15 % of crypts with a fixed driver hit at age 50 and about 260,000
+APC-null crypts per colon by 60: far above the ≈ 1 % of Lee-Six et al. So the driver genes
+mutate much more slowly than that marker. The rates used instead are estimated from the
+genome-wide substitution rate (≈ 43.6 per crypt per year, Lee-Six 2019, via a secondary
+source) × coding length × the share of changes that inactivate the gene: APC 5 × 10⁻⁶,
+TP53 2.5 × 10⁻⁶, SMAD4 1.7 × 10⁻⁶, MLH1 2.4 × 10⁻⁶, B2M 7.5 × 10⁻⁷ per allele per year,
+KRAS 2.3 × 10⁻⁸ (≈ 10 activating substitutions). They are order-of-magnitude estimates,
+not fits; the 0.08 % they give sits below Lee-Six's 1 % as it must, since most drivers
+they found in normal crypts are in genes the model does not have.
+
+**Still open.** The APC-null count per colon (tens) has no direct data to check against
+yet; it should be compared with dysplastic aberrant-crypt-focus and adenoma counts. The
+hand-off itself is implemented and tested, but no full hybrid run (decades of niche model,
+then the agent model for the spatial phase) has been made yet.
+
 ## Proposed order
 
 1. ~~Niche turnover (targets 6–8)~~ done in 2D (λ; conversion time still to test).
 2. ~~Proliferation profile (targets 2–5)~~ done in 2D.
 3. ~~Mutant niche advantage (target 9)~~ emerges in 2D for APC and KRAS.
 4. ~~Geometry scaled to human crypts (target 1)~~ done in 2D; the 3D patch is next.
-5. The hybrid time-scale model, crypt fission and physiological mutation (targets 8,
-   10–12).
+5. ~~The hybrid time-scale model (targets 8, 10–12)~~ niche model built and checked;
+   crypt fission in it, not yet in the agent model. Next: a full hybrid run, and the 3D
+   patch at human size.

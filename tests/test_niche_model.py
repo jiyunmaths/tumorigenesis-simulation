@@ -1,0 +1,86 @@
+"""The per-crypt niche model for long time scales (tumorsim/niche_model.py)."""
+import numpy as np
+import pytest
+
+from tumorsim import genotype
+from tumorsim.config import Config
+from tumorsim.niche_model import (NicheModelParams, NichePopulation, _mutation_rate, bit,
+                                  human_mutation, seed_abm)
+from tumorsim.simulation import Simulation
+
+APC_NULL = bit("APC", 0) | bit("APC", 1)
+
+
+def test_neutral_ring_reproduces_the_conversion_times_lambda_was_inferred_from():
+    """N = 7, λ = 1.3 per stem cell per year on a ring (Nicholson et al. 2018 report a
+    median of 6.3 years); without mutation or fission."""
+    pop = NichePopulation(4000, NicheModelParams(fission_per_year=0.0), seed=1)
+    converted = np.full(4000, np.nan)
+    for year in np.arange(0.5, 30.01, 0.5):
+        pop.run(0.5, mutation=False)
+        converted[np.isnan(converted) & pop.monoclonal()] = year
+    assert 4.5 < np.nanmedian(converted) < 6.5
+    assert np.isnan(converted).mean() < 0.01
+
+
+@pytest.mark.parametrize("w", [1.0, 2.43])
+def test_biased_ring_matches_the_fixation_probability_of_the_moran_ring(w):
+    """One mutant among 7: fixation probability (1 − 1/w) / (1 − 1/w^7), 1/7 if neutral."""
+    n, crypts = 7, 3000
+    p = NicheModelParams(fission_per_year=0.0, w_apc_null=w)
+    pop = NichePopulation(crypts, p, seed=2)
+    pop.geno[:, 0] = APC_NULL
+    pop.run(60.0, mutation=False)
+    fixed = pop.fixed(APC_NULL).mean()
+    lost = ((pop.geno & APC_NULL) == 0).all(axis=1).mean()
+    assert fixed + lost > 0.99                                  # all resolved
+    expected = 1 / n if w == 1.0 else (1 - 1 / w) / (1 - w ** -n)
+    assert fixed == pytest.approx(expected, abs=3 * np.sqrt(expected * (1 - expected) / crypts))
+
+
+def test_fission_keeps_crypt_number_and_expands_kras_crypts():
+    p = NicheModelParams(fission_per_year=0.05, kras_fission_factor=10.0)
+    pop = NichePopulation(5000, p, seed=3)
+    pop.geno[:500] = bit("KRAS", 0)                            # 10 % KRAS-fixed crypts
+    pop.run(10.0, mutation=False)
+    assert pop.geno.shape == (5000, 7)
+    assert pop.fixed(bit("KRAS", 0)).mean() > 0.2              # 10x fission spreads them
+
+
+def test_mutation_rates_follow_the_two_hit_rules():
+    mp = human_mutation()
+    rate = np.array([mp.gene_rates[g] for g in genotype.GENES])
+    onco = np.array([g in genotype.ONCOGENES for g in genotype.GENES], np.int64)
+    args = (len(genotype.GENES), rate, onco, mp.mu, mp.loh_factor, mp.oncogene_factor,
+            mp.mmr_factor, bit("MLH1", 0) | bit("MLH1", 1))
+    wt = _mutation_rate(0, *args)
+    expected = sum(2 * mp.mu * r for g, r in zip(genotype.GENES, rate) if g not in genotype.ONCOGENES)
+    expected += sum(mp.mu * r * mp.oncogene_factor for g, r in zip(genotype.GENES, rate)
+                    if g in genotype.ONCOGENES)
+    assert wt == pytest.approx(expected)
+    one_hit = _mutation_rate(bit("APC", 0), *args)              # APC second hit by LOH
+    assert one_hit - wt == pytest.approx(mp.mu * (mp.loh_factor - 2))
+    mmr = _mutation_rate(bit("MLH1", 0) | bit("MLH1", 1), *args)
+    assert mmr > 50 * wt                                        # MMR loss is a mutator
+
+
+def test_human_rates_put_driver_crypts_below_the_observed_one_percent():
+    """Lee-Six et al. 2019: ≈ 1 % of normal crypts carry a probable driver in middle age,
+    across all driver genes; our four genes must stay below that."""
+    pop = NichePopulation(100_000, NicheModelParams(), seed=4)
+    pop.run(50.0)
+    assert 0.0001 < pop.driver_crypts().mean() < 0.01
+
+
+def test_seed_abm_hands_a_niche_to_the_agent_model():
+    cfg = Config.from_yaml("configs/human_2d.yaml")
+    cfg.geometry.n_crypts = 2
+    sim = Simulation(cfg, seed=0)
+    codes = [APC_NULL] * 4 + [0] * 3
+    seed_abm(sim, 1, codes)
+    cells = sim.chains[1][sim.tissue.crypts[1].base_slots]
+    apc = genotype.tsg_function(sim.pop.alleles[cells], "APC")
+    assert apc.tolist() == [0, 0, 0, 0, 1, 1, 1]
+    assert (sim.pop.tmb[cells[:4]] >= 2).all()
+    with pytest.raises(ValueError):
+        seed_abm(sim, 0, codes[:5])

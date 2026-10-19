@@ -1,0 +1,301 @@
+"""Per-crypt stem-cell niche model for long time scales (years to decades).
+
+The agent-based model resolves every cell but runs at about 5 s per simulated day on the
+human 2D section, so decades of normal colon are out of reach. This module keeps only what
+matters over those time scales: for each crypt, the genotypes of its N functional stem
+cells. It is the long-time half of the hybrid scheme (docs/human_calibration.md); a crypt
+that reaches a chosen state (e.g. an APC-null niche) can be handed to the agent-based
+model, which takes over the spatial phase (`seed_abm`).
+
+Dynamics, per crypt, simulated exactly (Gillespie), all rates per year:
+
+* **Replacement.** Stem cell j divides and its daughter replaces a neighbour at rate
+  λ·w_j, where w is the genotype's fitness; neutral cells are replaced at rate λ. At a
+  boundary between a mutant (w_m) and a wild-type cell the mutant wins with probability
+  w_m / (w_m + 1), which is Vermeulen et al.'s P_R. Neighbours are on a ring (the model
+  in which Nicholson et al. inferred λ) or a line (the niche of the 2D agent model).
+* **Mutation.** Each stem-cell division mutates each allele with the per-division
+  probabilities of `MutationParams` (two-hit tumour suppressors, LOH for the second hit,
+  activating KRAS, MMR loss as a mutator); stem cells divide `divisions_per_year` times.
+* **Crypt fission** at `fission_per_year` per crypt, multiplied for KRAS-mutant niches.
+  A fission copies the crypt over a randomly chosen one, so the number of crypts stays
+  fixed (crypt fusion and loss balance fission in the adult colon).
+
+Genotypes are allele bitmasks: bit 2g + a is allele a of gene g, in `genotype.GENES`
+order, set when that allele is altered.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+from numba import njit
+
+from . import genotype
+from .config import MutationParams
+
+GENES = genotype.GENES
+G = {g: i for i, g in enumerate(GENES)}
+
+
+def bit(gene: str, allele: int) -> int:
+    return 1 << (2 * G[gene] + allele)
+
+
+# Per-gene inactivation rates estimated from the genome-wide rate in normal human colon,
+# ≈ 43.6 substitutions per crypt per year (Lee-Six et al. 2019) = 7.0e-9 per base pair per
+# year, times each gene's coding length and the share of changes that inactivate it:
+#   APC   8.5 kb, truncating ≈ 6 % of SNVs plus frameshifts    → ≈ 5e-6 per allele per year
+#   TP53  1.2 kb, many inactivating missense (≈ 30 %)           → ≈ 2.5e-6
+#   SMAD4 1.7 kb, ≈ 15 %                                        → ≈ 1.7e-6
+#   MLH1  2.3 kb, ≈ 15 %                                        → ≈ 2.4e-6
+#   B2M   0.36 kb, ≈ 30 %                                       → ≈ 7.5e-7
+#   KRAS  ≈ 10 specific activating substitutions (G12, G13, Q61) → ≈ 2.3e-8
+# Order-of-magnitude estimates. Per division, at 108 stem-cell divisions per year, APC is
+# ≈ 4.6e-8 per allele; the other genes are scaled relative to it. LOH (the second hit)
+# keeps the model's 10× point-mutation rate.
+HUMAN_RATES_PER_YEAR = {"APC": 5e-6, "TP53": 2.5e-6, "SMAD4": 1.7e-6, "MLH1": 2.4e-6,
+                        "B2M": 7.5e-7, "KRAS": 2.3e-8, "CD274": 2.3e-8, "RB1": 0.0}
+
+
+def human_mutation(divisions_per_year: float = 108.0) -> MutationParams:
+    mu = HUMAN_RATES_PER_YEAR["APC"] / divisions_per_year
+    rel = {g: r / HUMAN_RATES_PER_YEAR["APC"] for g, r in HUMAN_RATES_PER_YEAR.items()}
+    onco = rel["KRAS"]                            # activating hits: oncogene_factor × mu
+    rates = {g: (1.0 if g in genotype.ONCOGENES else rel[g]) for g in GENES}
+    return MutationParams(mu=mu, oncogene_factor=onco, gene_rates=rates)
+
+
+@dataclass
+class NicheModelParams:
+    n_stem: int = 7                       # Nicholson et al. 2018: 7 (5–10)
+    replacement_per_year: float = 1.3     # λ per stem cell (Nicholson 2018: 0.65–2.7)
+    # wild-type stem-cell divisions per year: 0.30 per day in the calibrated agent model
+    # (scripts/niche_competition.py rates --config configs/human_2d.yaml)
+    divisions_per_year: float = 108.0
+    topology: str = "ring"                # "ring" or "line"
+    fission_per_year: float = 0.007       # Nicholson 2018: 0.7 % of crypts per year
+    kras_fission_factor: float = 10.0     # Nicholson 2018: KRAS needs ~10x lateral expansion
+    # Per-allele mutation probabilities per stem-cell division, from the genome-wide rate
+    # (see HUMAN_RATES_PER_YEAR). Nicholson et al.'s marker-gene rate, 4.44e-6 per
+    # division, predicts 15 % of crypts with a fixed driver by age 50 (observed ≈ 1 %).
+    mutation: MutationParams = field(default_factory=human_mutation)
+    # Fitness w = P_R / (1 − P_R), from niche competition in the calibrated agent model
+    # (human_2d_final, normalised to its wild-type control): APC⁻/⁻ 0.74, KRAS* 0.75,
+    # TP53⁻/⁻ 0.61 (pooled; the agent model's residual edge), wild type 0.54.
+    w_apc_null: float = 2.43
+    w_kras: float = 2.56
+    w_tp53_null: float = 1.33
+    # Mutant stem cells divide faster, so they also mutate more often: division rate
+    # relative to wild type in the agent model (APC⁻/⁻ 1.13, KRAS* 1.09, TP53⁻/⁻ 0.39
+    # against 0.30 divisions per niche cell per day)
+    div_apc_null: float = 3.8
+    div_kras: float = 3.7
+    div_tp53_null: float = 1.3
+
+
+def _gene_tables(p: NicheModelParams):
+    """Per-gene arrays the compiled kernel reads."""
+    mp = p.mutation
+    n = len(GENES)
+    rate = np.array([mp.gene_rates.get(g, 1.0) for g in GENES], float)
+    onco = np.array([g in genotype.ONCOGENES for g in GENES], np.int64)
+    return rate, onco, n
+
+
+@njit(cache=True)
+def _fitness(code, apc0, apc1, kras0, kras1, tp0, tp1, w_apc, w_kras, w_tp53):
+    """Largest factor among the cell's drivers (no epistasis beyond the strongest). Used
+    for both replacement fitness and division rate, with different factors."""
+    w = 1.0
+    if (code & apc0) and (code & apc1):
+        w = max(w, w_apc)
+    if (code & kras0) or (code & kras1):
+        w = max(w, w_kras)
+    if (code & tp0) and (code & tp1):
+        w = max(w, w_tp53)
+    return w
+
+
+@njit(cache=True)
+def _mutation_rate(code, n_genes, gene_rate, onco, mu, loh, onco_f, mmr_f, mlh1_bits):
+    """Total per-division probability of a new hit, summed over alleles, and nothing else.
+    Tumour suppressors: first allele μ·rate, second allele μ·rate·loh once the first is
+    hit. Oncogenes: one activating hit, μ·rate·onco_f. MLH1 loss multiplies everything."""
+    m = mmr_f if (code & mlh1_bits) == mlh1_bits else 1.0
+    total = 0.0
+    for g in range(n_genes):
+        a0 = (code >> (2 * g)) & 1
+        a1 = (code >> (2 * g + 1)) & 1
+        r = mu * gene_rate[g] * m
+        if onco[g]:
+            if not (a0 or a1):
+                total += r * onco_f
+        else:
+            if not a0 and not a1:
+                total += 2 * r
+            elif a0 != a1:
+                total += r * loh
+    return total
+
+
+@njit(cache=True)
+def _mutate(code, n_genes, gene_rate, onco, mu, loh, onco_f, mmr_f, mlh1_bits):
+    """Apply one hit, chosen in proportion to the per-allele rates."""
+    m = mmr_f if (code & mlh1_bits) == mlh1_bits else 1.0
+    total = _mutation_rate(code, n_genes, gene_rate, onco, mu, loh, onco_f, mmr_f, mlh1_bits)
+    u = np.random.random() * total
+    for g in range(n_genes):
+        a0 = (code >> (2 * g)) & 1
+        a1 = (code >> (2 * g + 1)) & 1
+        r = mu * gene_rate[g] * m
+        if onco[g]:
+            if not (a0 or a1):
+                u -= r * onco_f
+                if u <= 0:
+                    return code | (1 << (2 * g))
+        else:
+            if not a0 and not a1:
+                u -= 2 * r
+                if u <= 0:
+                    return code | (1 << (2 * g + (0 if np.random.random() < 0.5 else 1)))
+            elif a0 != a1:
+                u -= r * loh
+                if u <= 0:
+                    return code | (1 << (2 * g + (1 if a0 else 0)))
+    return code
+
+
+@njit(cache=True)
+def _evolve(geno, clone, years, lam, div, ring, mut_on, n_genes, gene_rate, onco, mu, loh,
+            onco_f, mmr_f, mlh1_bits, apc0, apc1, kras0, kras1, tp0, tp1,
+            w_apc, w_kras, w_tp53, d_apc, d_kras, d_tp53):
+    """Advance every crypt by `years`, in place (exact stochastic simulation per crypt)."""
+    n_crypts, n = geno.shape
+    w = np.empty(n)
+    mrate = np.empty(n)
+    for c in range(n_crypts):
+        t = 0.0
+        while True:
+            total = 0.0
+            for j in range(n):
+                w[j] = lam * _fitness(geno[c, j], apc0, apc1, kras0, kras1, tp0, tp1,
+                                      w_apc, w_kras, w_tp53)
+                mrate[j] = (div * _fitness(geno[c, j], apc0, apc1, kras0, kras1, tp0, tp1,
+                                           d_apc, d_kras, d_tp53)
+                            * _mutation_rate(geno[c, j], n_genes, gene_rate, onco, mu, loh,
+                                             onco_f, mmr_f, mlh1_bits)) if mut_on else 0.0
+                total += w[j] + mrate[j]
+            t += -np.log(np.random.random()) / total
+            if t > years:
+                break
+            u = np.random.random() * total
+            for j in range(n):
+                if u < w[j]:                          # j's daughter replaces a neighbour
+                    if ring:
+                        k = (j + (1 if np.random.random() < 0.5 else -1)) % n
+                    elif j == 0:
+                        k = 1
+                    elif j == n - 1:
+                        k = n - 2
+                    else:
+                        k = j + (1 if np.random.random() < 0.5 else -1)
+                    geno[c, k] = geno[c, j]
+                    clone[c, k] = clone[c, j]
+                    break
+                u -= w[j]
+                if u < mrate[j]:                      # a new hit in j's lineage
+                    geno[c, j] = _mutate(geno[c, j], n_genes, gene_rate, onco, mu, loh,
+                                         onco_f, mmr_f, mlh1_bits)
+                    break
+                u -= mrate[j]
+
+
+@njit(cache=True)
+def _seed(s):
+    np.random.seed(s)
+
+
+class NichePopulation:
+    """A fixed number of crypts, each a niche of `n_stem` stem cells."""
+
+    def __init__(self, n_crypts: int, p: NicheModelParams | None = None, seed: int = 0,
+                 germline: int = 0):
+        self.p = p or NicheModelParams()
+        if self.p.topology not in ("ring", "line"):
+            raise ValueError("topology must be 'ring' or 'line'")
+        self.rng = np.random.default_rng(seed)
+        _seed(seed)
+        n = self.p.n_stem
+        self.geno = np.full((n_crypts, n), germline, dtype=np.int64)
+        self.clone = np.arange(n_crypts * n, dtype=np.int64).reshape(n_crypts, n)
+        self.t = 0.0
+        self.fissions = 0
+
+    def run(self, years: float, step: float = 0.25, mutation: bool = True) -> None:
+        """Advance by `years`: niche dynamics per crypt in exact time, fission in steps."""
+        p, mp = self.p, self.p.mutation
+        rate, onco, n_genes = _gene_tables(p)
+        mlh1 = bit("MLH1", 0) | bit("MLH1", 1)
+        args = (p.replacement_per_year, p.divisions_per_year, p.topology == "ring", mutation,
+                n_genes, rate, onco, mp.mu, mp.loh_factor, mp.oncogene_factor, mp.mmr_factor,
+                mlh1, bit("APC", 0), bit("APC", 1), bit("KRAS", 0), bit("KRAS", 1),
+                bit("TP53", 0), bit("TP53", 1), p.w_apc_null, p.w_kras, p.w_tp53_null,
+                p.div_apc_null, p.div_kras, p.div_tp53_null)
+        remaining = years
+        while remaining > 1e-12:
+            dt = min(step, remaining)
+            _evolve(self.geno, self.clone, dt, *args)
+            self._fission(dt)
+            self.t += dt
+            remaining -= dt
+
+    def _fission(self, dt: float) -> None:
+        p = self.p
+        if p.fission_per_year <= 0:
+            return
+        kras = ((self.geno & (bit("KRAS", 0) | bit("KRAS", 1))) != 0).mean(axis=1)
+        rate = p.fission_per_year * (1 + (p.kras_fission_factor - 1) * kras)
+        divide = np.flatnonzero(self.rng.random(len(rate)) < -np.expm1(-rate * dt))
+        if len(divide):
+            lost = self.rng.integers(0, len(rate), len(divide))
+            self.geno[lost] = self.geno[divide]
+            self.clone[lost] = self.clone[divide]
+            self.fissions += len(divide)
+
+    # ---------------------------------------------------------------- read-outs
+    def monoclonal(self) -> np.ndarray:
+        """Crypts whose stem cells all descend from one founder cell."""
+        return (self.clone == self.clone[:, :1]).all(axis=1)
+
+    def fixed(self, mask: int, need_all: bool = True) -> np.ndarray:
+        """Crypts in which every stem cell carries `mask` (all bits, or any if not need_all)."""
+        hit = (self.geno & mask) == mask if need_all else (self.geno & mask) != 0
+        return hit.all(axis=1)
+
+    def driver_crypts(self) -> np.ndarray:
+        """Crypts with a fixed hit in any oncogenic driver (APC, KRAS, TP53, SMAD4), one
+        allele being enough: what whole-genome sequencing of one crypt would call clonal."""
+        fixed = np.zeros(len(self.geno), bool)
+        for g in genotype.ONCOGENIC_DRIVERS:
+            for a in (0, 1):
+                fixed |= self.fixed(bit(g, a))
+        return fixed
+
+
+def seed_abm(sim, k: int, codes) -> None:
+    """Give the niche cells of crypt k in an agent-based simulation the allele bitmasks
+    `codes`, in niche order (the 2D niche runs up one wall, across the base and up the
+    other). The niche must have as many cells as `codes`."""
+    crypt = sim.tissue.crypts[k]
+    slots = crypt.base_slots
+    if len(slots) != len(codes):
+        raise ValueError(f"niche has {len(slots)} cells, got {len(codes)} genotypes")
+    for s, code in zip(slots, codes):
+        i = sim.chains[k][s]
+        before = int(sim.pop.alleles[i].sum())
+        for g in range(len(GENES)):
+            for a in (0, 1):
+                sim.pop.alleles[i, g, a] = bool((int(code) >> (2 * g + a)) & 1)
+        sim.pop.tmb[i] += max(int(sim.pop.alleles[i].sum()) - before, 0)
+        sim._note_lineage(i)
