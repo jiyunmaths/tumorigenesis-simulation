@@ -57,9 +57,14 @@ def seed_cell(sim: Simulation, i: int, hits: list[tuple[str, int]]) -> None:
     sim._note_lineage(i)
 
 
-def one_run(dim: int, name: str, seed: int, max_days: float, config: str | None = None) -> dict:
+def one_run(dim: int, name: str, seed: int, max_days: float, config: str | None = None,
+            overrides: list[str] = ()) -> dict:
     cfg = Config.from_yaml(config or CONFIG[dim])
     cfg.mutation.mu = 0.0                             # no new driver mutations
+    for item in overrides:                            # e.g. geometry.niche_replacement=-1
+        path, _, value = item.partition("=")
+        section, key = path.split(".")
+        setattr(getattr(cfg, section), key, type(getattr(getattr(cfg, section), key))(value))
     sim = Simulation(cfg, seed=seed)
     sim.run(BURN_IN_DAYS * 24)                        # identical for every genotype
     pick = np.random.default_rng(10_000 + seed)       # same slots for every genotype
@@ -98,6 +103,7 @@ def one_run(dim: int, name: str, seed: int, max_days: float, config: str | None 
         tr["niche"] = len(tr["niche"])
         tr["outcome"] = tr["outcome"] or "unresolved"
     return dict(dim=dim, genotype=name, seed=seed, config=config or CONFIG[dim],
+                overrides=list(overrides),
                 burn_in_days=BURN_IN_DAYS,
                 days=round(sim.t / 24 - BURN_IN_DAYS, 3),
                 niche_size=trials[0]["niche"], trials=trials)
@@ -113,7 +119,7 @@ def run(args) -> None:
             print(f"skip {path} (exists)")
             continue
         res = one_run(args.dim, args.genotype, seed, args.max_days or MAX_DAYS[args.dim],
-                      args.config)
+                      args.config, args.set)
         path.write_text(json.dumps(res))
         k = [t["outcome"] for t in res["trials"]]
         print(f"{args.dim}D {args.genotype} seed {seed}: fixed {k.count('fixed')}, lost "
@@ -241,6 +247,8 @@ def main() -> None:
     r.add_argument("--overwrite", action="store_true")
     r.add_argument("--config", default=None, help="YAML config (default: no_mutation[_3d])")
     r.add_argument("--tag", default=None, help="output folder name (default: 2d / 3d)")
+    r.add_argument("--set", nargs="*", default=[], metavar="SECTION.KEY=VALUE",
+                   help="override config values, e.g. geometry.niche_replacement=-1")
     sub.add_parser("analyse")
     ra = sub.add_parser("rates")
     ra.add_argument("--dim", type=int, choices=(2, 3), required=True)

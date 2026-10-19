@@ -14,18 +14,30 @@ geometry:
   wnt_source_radius: 4     # 20 µm
   bmp_source_rows: 24      # 120 µm
   niche_height: 2          # 3 base cells + 2 up each wall = 7 stem cells (Nicholson 2018)
+  niche_replacement: 0.03  # with the cell-cycle settings below: λ = 1.34 replacements per
+                           # stem cell per year (Nicholson 2018: 1.3, 95 % CI 0.65–2.7)
 fields:
   solver: matrix_free      # the scipy reference path is about 30x slower on this grid
   wnt_length_um: 400       # Wnt reaches the lower half of the 400 µm crypt
   niche_length_um: 40      # short-range niche signal at the base (LRIG1-like EGFR brake)
 # Proliferation profile fitted to Potten et al. 1992 (S-phase index 0.14 at the base,
-# 0.30 peak near position 15, median labelled position 20, 0.10 whole crypt); the fitted
-# model gives 0.12-0.13, 0.30, 20 and 0.12 (scripts/calibrate_human.py profile).
+# 0.30 peak near position 15, median labelled position 20, 0.10 whole crypt), with the
+# constraint that TP53 loss leaves normal stem-cell cycling unchanged (p53-null mouse
+# intestine is normal; Vermeulen et al. 2013 found p53 mutants neutral in normal colon).
 # Stem cells at the base cycle slowly because the niche restrains EGFR signalling and
-# physiological Wnt leaves β-catenin below the APC-null level.
+# physiological Wnt leaves β-catenin below the APC-null level. APC and KRAS niche
+# competition is not fitted: it is the test (scripts/niche_competition.py).
 intracellular:
   wnt_max_inhibition: 0.6
-  w_bcat: 1.0
-  w_erk: 2.0
+  w_bcat: 0.75
+  w_erk: 1.5
   egfr_restraint: 1.0
+  k53_0: 0.0               # no basal p53 production: p53 rises only with damage, hypoxia
+                           # or oncogenic (ARF) stress, so its loss leaves normal stem cells
+                           # unchanged
   K_klf4_bcat: 0.18
+cell_cycle:
+  apoptosis_base: 0.0      # human crypt stem cells rarely die spontaneously; with the
+  damage_rate_s: 0.002     # lower replication damage, niche deaths give only 0.16 of the
+                           # 1.3 replacements per year, and TP53 loss is neutral in the
+                           # niche (Vermeulen et al. 2013; default damage made it advantaged)

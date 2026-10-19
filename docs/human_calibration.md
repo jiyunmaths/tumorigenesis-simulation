@@ -53,11 +53,63 @@ accessible here and should be checked before use.
   events rare. A hybrid is probably needed: a fast per-crypt (niche-state) model for the
   long quiet phases, and the agent-based model for the spatial phases.
 
+## Results: calibrated human 2D section (`configs/human_2d.yaml`)
+
+Fitted to targets 1–8 only; the niche-competition rows (9) are a test, not a fit.
+
+| # | Quantity | Human target | Calibrated model | Before |
+|---|---|---|---|---|
+| 1 | Crypt size | 82 cells tall | 81 + base, on a 5 µm grid (400 µm deep) | 40 tall |
+| 2 | S-phase index, whole crypt | ≈ 0.10 | 0.13 | ≈ 0.07 |
+| 3 | S-phase index at the base | ≈ 0.14 | 0.12 | 0.37 |
+| 4 | Peak labelling | ≈ 0.30 at position 15 | 0.31 at position 13 | 0.38 at position 2 |
+| 4 | Median labelled position | 20 | 20 | 9 |
+| 6 | Stem cells per crypt | ≈ 7 | 7 | 3 |
+| 7 | Replacement rate λ | 1.3 per stem cell per year | 1.34 (41 events in 200 days; 0.16 of it from deaths) | ≈ 250 per year |
+| 9 | P_R, APC⁻/⁻ | 0.79 [0.75–0.82] (mouse) | **0.74 [0.69–0.79]** | 0.47 |
+| 9 | P_R, KRAS* | 0.78 [0.75–0.81] (mouse) | **0.75 [0.70–0.79]** | 0.52 |
+| 9 | P_R, TP53⁻/⁻ | 0.48 (p53 R172H, normal colon) | 0.58–0.64 in two batches (wild-type control 0.54–0.57) | 0.58 |
+| 9 | P_R, wild-type control | 0.50 | 0.54 [0.48–0.61] | 0.54 |
+
+Niche competition: 160 crypts per genotype (`scripts/niche_competition.py`, tag
+`human_2d_final`). It runs in the fast-turnover mode (`--set geometry.niche_replacement=-1`):
+P_R reflects how often a clone wins a replacement relative to its neighbours, and at the
+human rate of 1.3 replacements per year a single fixation takes years to simulate.
+
+### How the fit works
+* **Slow stem cells.** A short-range niche signal from the Wnt-secreting stroma at the
+  base restrains EGFR signalling (LRIG1-like; `egfr_restraint`, `niche_length_um`), and
+  physiological Wnt blocks at most 60 % of APC-driven β-catenin destruction
+  (`wnt_max_inhibition`). Base cells therefore cycle about every 60 h, against about 30 h
+  at position 15.
+* **The mutant advantage emerges.** Oncogenic KRAS bypasses EGFR and APC loss removes
+  β-catenin destruction, so both escape the brake and out-divide their neighbours. That is
+  enough for P_R ≈ 0.75 without fitting it.
+* **TP53 neutrality** needed two changes: no basal p53 production (`k53_0 = 0`) and five
+  times less replication damage (`damage_rate_s = 0.002`). With the default damage,
+  damage-induced p53 slowed and killed wild-type stem cells, so p53 loss was advantaged.
+  Vermeulen et al. saw that advantage only under colitis, i.e. high damage.
+* **Niche turnover.** Most niche divisions now send the daughter out of the niche;
+  with probability 0.03 a division may displace a niche neighbour (`niche_replacement`),
+  and a lost niche cell is always refilled. Spontaneous apoptosis is off
+  (`apoptosis_base = 0`): with it, deaths alone gave λ ≈ 3 per year.
+
+### Open issues
+* TP53⁻/⁻ keeps a small residual advantage in one of two batches (P_R 0.64 against 0.54).
+* The two niche cells next to the strongest niche signal (position 2) never cycle. They
+  resemble reserve stem cells, but the reason is the shape of the signal, not biology.
+* The wild-type fixation probability runs slightly above 1/7 (0.17–0.22, intervals
+  including 0.14).
+* Neutral monoclonal conversion (median 6.3 years) has not been simulated: at human rates
+  that is about 6 hours of computing per run. This is a job for the hybrid model.
+* Not yet done: the 3D patch at human size, crypt fission, physiological mutation rates
+  and the per-crypt model for long time scales.
+
 ## Proposed order
 
-1. Niche turnover: asymmetric niche divisions with a calibrated replacement probability
-   (targets 6–8), validated by repeating the niche-competition experiment.
-2. Proliferation profile (targets 2–5).
-3. Mutant niche advantage (target 9).
-4. Geometry scaled to human crypts (target 1).
-5. Crypt fission and the time-scale strategy (targets 10–12).
+1. ~~Niche turnover (targets 6–8)~~ done in 2D (λ; conversion time still to test).
+2. ~~Proliferation profile (targets 2–5)~~ done in 2D.
+3. ~~Mutant niche advantage (target 9)~~ emerges in 2D for APC and KRAS.
+4. ~~Geometry scaled to human crypts (target 1)~~ done in 2D; the 3D patch is next.
+5. The hybrid time-scale model, crypt fission and physiological mutation (targets 8,
+   10–12).
