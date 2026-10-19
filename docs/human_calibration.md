@@ -167,13 +167,65 @@ T and NK cells kill about 230 cells per crypt. No crypt reaches the adenoma mile
 no new mutation arises in 90 days at human rates. These are stable dysplastic crypts,
 like aberrant crypt foci, which is what APC loss alone should give.
 
-**What this shows is missing.** Progression needs a second driver, and at human rates a
-7-cell APC-null niche practically never gets one: KRAS activation arrives at about
+**What this showed was missing.** Progression needs a second driver, and at human rates
+a 7-cell APC-null niche practically never gets one: KRAS activation arrives at about
 6 × 10⁻⁷ per crypt per year. In the colon, adenomas grow first, mainly by crypt fission,
-which is raised at least tenfold in adenomas (Baker et al. 2014), and the larger lesion
-then collects further hits. The niche model raises fission only for KRAS niches, and the
-agent model has no crypt fission. Both need APC-driven fission, i.e. lesion growth over
-years, before the hybrid can produce adenomas and carcinomas at human rates.
+and the larger lesion then collects further hits.
+
+## Lesion growth by APC-driven crypt fission
+
+APC-null crypts now divide `apc_fission_factor` times faster than normal ones (crypt
+lineage labels make a lesion the set of APC-null crypts descended from one crypt). Baker
+et al. 2014 report adenoma crypts dividing "at least an order of magnitude" faster; their
+2019 correction lowered the normal rate to 0.009 per crypt per year (close to Nicholson's
+0.0068) but gave no revised adenoma value. So the factor was calibrated to screening
+colonoscopy: at 50–59, average-risk cohorts have an adenoma in about 14–33 % of people
+(roughly 0.15–0.4 per person, detection from about 2 mm ≈ 600 crypts at ≈ 2 × 10⁴ crypts
+per cm²) and an advanced adenoma (≥ 1 cm, ≈ 16,000 crypts) in about 2.4–4.1 %.
+
+| APC fission | Colons (10⁷ crypts) | Lesions at 60 | ≥ 600 crypts | ≥ 16,000 crypts | Lesions with a 2nd driver |
+|---|---|---|---|---|---|
+| 10× | 1 | 40 | 0 | 0 | 0 |
+| 15× | 2 | 33 | 0.5 | 0 | 0 |
+| **20× (adopted)** | 2 | 24.5 | 0.5 | 0 | 0 |
+| 25× | 2 | 27.5 | 2.5 | 0 | 0 |
+| 30× | 1 | 31 | 5 | 1 | 0 |
+| 100× | 1 | 13 | 9 | 7 | 4 (lesions engulf whole batches) |
+
+**Lesion-level simulation.** Progression is too rare to see in a handful of colons, so
+`LesionPopulation` follows lesions on their own: 100 colons' worth (28 initiations per
+colon, at the initiation ages of the first hybrid run), each grown crypt by crypt from one
+APC-null crypt (fission adds crypts; normal neighbours' fission removes them), with full
+mutation, to age 80 (`scripts/run_hybrid.py lesions`).
+
+| Age | People with an adenoma ≥ 600 crypts | Adenomas per person | Advanced (≥ 16,000) | A crypt with APC + KRAS | + TP53⁻/⁻ | + SMAD4⁻/⁻ |
+|---|---|---|---|---|---|---|
+| 50 | 0 % | 0 | 0 % | 0 % | 0 % | 0 % |
+| 60 | **28 %** | **0.36** | 0 % | 0 % | 0 % | 0 % |
+| 70 | 55 % | 0.86 | 0 % | 0 % | 0 % | 0 % |
+| 80 | 93 % | 2.4 | 17 % | 2 % | 4 % | 1 % |
+
+At 60 the model matches screening (14–33 %, 0.15–0.4 per person), which the colon-level
+calibration was not fitted to in this form. Progression to a second driver appears in a
+few percent of people by 80, the order of lifetime colorectal cancer risk (≈ 4–5 %).
+
+**Spatial phase for the advanced crypts.** The 7 crypts carrying APC loss and KRAS at 80
+(from 2 lesions) were handed to the human 2D agent model inside an APC-null lesion. All 7
+reach the adenoma milestone in about 4 days and grow 316–387 cells into the crypt lumen by
+day 90, with no invasion and about 2,000 immune kills. APC loss alone (the 28 crypts
+above) never forms an adenoma. The hybrid now carries a lesion from initiation over
+decades to a spatial adenoma.
+
+**Open issues.**
+* The age curve is too steep: no adenomas at 50, a realistic 28 % at 60, 93 % at 80,
+  whereas screening finds about 11 % at 40–49 and 40–50 % beyond 70. One exponential
+  growth rate cannot give that shape; real adenomas start earlier, vary more, and many
+  stop growing small. Advanced adenomas at 60 are 0 % against about 3 %.
+* The fission factor was fitted on 1–2 colons per value; the adenoma count at 60 is
+  sensitive to it (0.5 at 20× against 2.5 at 25×).
+* Lesion initiation ages come from one colon (28 events).
+* The agent model's spatial phase lasts 90 days and has no crypt fission, so it shows
+  each lesion's immediate fate, not years of adenoma growth.
 
 ## Proposed order
 
@@ -181,7 +233,7 @@ years, before the hybrid can produce adenomas and carcinomas at human rates.
 2. ~~Proliferation profile (targets 2–5)~~ done in 2D.
 3. ~~Mutant niche advantage (target 9)~~ emerges in 2D for APC and KRAS.
 4. ~~Geometry scaled to human crypts (target 1)~~ done in 2D; the 3D patch is next.
-5. ~~The hybrid time-scale model (targets 8, 10–12)~~ niche model built and checked; a
-   full hybrid run gives 28 stable APC-null crypts per colon at 60 and no adenomas.
-   Next: APC-driven crypt fission (lesion growth over years) in the niche model, then
-   crypt fission in the agent model, and the 3D patch at human size.
+5. ~~The hybrid time-scale model (targets 8, 10–12)~~ niche model with APC-driven
+   fission calibrated to screening; the hybrid carries lesions to spatial adenomas.
+   Next: the age profile of adenomas (variable or saturating growth), crypt fission in
+   the agent model, and the 3D patch at human size.

@@ -17,9 +17,12 @@ Dynamics, per crypt, simulated exactly (Gillespie), all rates per year:
 * **Mutation.** Each stem-cell division mutates each allele with the per-division
   probabilities of `MutationParams` (two-hit tumour suppressors, LOH for the second hit,
   activating KRAS, MMR loss as a mutator); stem cells divide `divisions_per_year` times.
-* **Crypt fission** at `fission_per_year` per crypt, multiplied for KRAS-mutant niches.
-  A fission copies the crypt over a randomly chosen one, so the number of crypts stays
-  fixed (crypt fusion and loss balance fission in the adult colon).
+* **Crypt fission** at `fission_per_year` per crypt, multiplied for APC-null and for
+  KRAS-mutant niches (in proportion to the share of such stem cells). A fission copies
+  the crypt, with its lineage label, over a randomly chosen one, so the number of crypts
+  stays fixed (crypt fusion and loss balance fission in the adult colon). Fission is how
+  an APC-null crypt grows into a multi-crypt lesion: the lesion is the set of APC-null
+  crypts sharing a lineage label.
 
 Genotypes are allele bitmasks: bit 2g + a is allele a of gene g, in `genotype.GENES`
 order, set when that allele is altered.
@@ -76,6 +79,13 @@ class NicheModelParams:
     topology: str = "ring"                # "ring" or "line"
     fission_per_year: float = 0.007       # Nicholson 2018: 0.7 % of crypts per year
     kras_fission_factor: float = 10.0     # Nicholson 2018: KRAS needs ~10x lateral expansion
+    # Fission of APC-null crypts relative to normal. Baker et al. 2014 found adenoma
+    # crypts dividing "at least an order of magnitude" faster (their normal-crypt rate was
+    # later corrected to 0.009 per year; the adenoma value was not re-estimated). 20 is
+    # calibrated: one colon (10^7 crypts) then holds ≈ 0.5 adenomas of ≥ 600 crypts
+    # (≈ 2 mm) at age 60, against 0.15–0.4 per person found at screening colonoscopy at
+    # 50–59; 25 gives 2.5 and 10 gives none (scripts/run_hybrid.py).
+    apc_fission_factor: float = 20.0
     # Per-allele mutation probabilities per stem-cell division, from the genome-wide rate
     # (see HUMAN_RATES_PER_YEAR). Nicholson et al.'s marker-gene rate, 4.44e-6 per
     # division, predicts 15 % of crypts with a fixed driver by age 50 (observed ≈ 1 %).
@@ -229,6 +239,7 @@ class NichePopulation:
         n = self.p.n_stem
         self.geno = np.full((n_crypts, n), germline, dtype=np.int64)
         self.clone = np.arange(n_crypts * n, dtype=np.int64).reshape(n_crypts, n)
+        self.lineage = np.arange(n_crypts, dtype=np.int64)    # copied on crypt fission
         self.t = 0.0
         self.fissions = 0
 
@@ -255,12 +266,16 @@ class NichePopulation:
         if p.fission_per_year <= 0:
             return
         kras = ((self.geno & (bit("KRAS", 0) | bit("KRAS", 1))) != 0).mean(axis=1)
-        rate = p.fission_per_year * (1 + (p.kras_fission_factor - 1) * kras)
+        apc_null_bits = bit("APC", 0) | bit("APC", 1)
+        apc = ((self.geno & apc_null_bits) == apc_null_bits).mean(axis=1)
+        rate = (p.fission_per_year * (1 + (p.apc_fission_factor - 1) * apc)
+                * (1 + (p.kras_fission_factor - 1) * kras))
         divide = np.flatnonzero(self.rng.random(len(rate)) < -np.expm1(-rate * dt))
         if len(divide):
             lost = self.rng.integers(0, len(rate), len(divide))
             self.geno[lost] = self.geno[divide]
             self.clone[lost] = self.clone[divide]
+            self.lineage[lost] = self.lineage[divide]
             self.fissions += len(divide)
 
     # ---------------------------------------------------------------- read-outs
@@ -272,6 +287,14 @@ class NichePopulation:
         """Crypts in which every stem cell carries `mask` (all bits, or any if not need_all)."""
         hit = (self.geno & mask) == mask if need_all else (self.geno & mask) != 0
         return hit.all(axis=1)
+
+    def lesions(self) -> dict[int, np.ndarray]:
+        """APC-null lesions: lineage label -> indices of its APC-null crypts."""
+        crypts = np.flatnonzero(self.fixed(bit("APC", 0) | bit("APC", 1)))
+        out: dict[int, list] = {}
+        for c in crypts:
+            out.setdefault(int(self.lineage[c]), []).append(int(c))
+        return {k: np.array(v) for k, v in out.items()}
 
     def driver_crypts(self) -> np.ndarray:
         """Crypts with a fixed hit in any oncogenic driver (APC, KRAS, TP53, SMAD4), one
@@ -299,3 +322,75 @@ def seed_abm(sim, k: int, codes) -> None:
                 sim.pop.alleles[i, g, a] = bool((int(code) >> (2 * g + a)) & 1)
         sim.pop.tmb[i] += max(int(sim.pop.alleles[i].sum()) - before, 0)
         sim._note_lineage(i)
+
+
+class LesionPopulation:
+    """APC-null lesions followed on their own, crypt by crypt, as they grow by fission.
+
+    In a colon of 10^7 crypts each lesion grows into normal tissue: its crypts divide at
+    the APC-boosted fission rate (each fission adds a crypt to the lesion) and are lost
+    when a neighbouring normal crypt's fission overwrites them (rate `fission_per_year`).
+    Simulating lesions directly, rather than whole colons, makes rare progression (a
+    second driver in some crypt) affordable to measure.
+    """
+
+    def __init__(self, start_ages, p: NicheModelParams | None = None, seed: int = 0):
+        self.p = p or NicheModelParams()
+        self.rng = np.random.default_rng(seed)
+        _seed(seed)
+        self.start = np.asarray(start_ages, float)
+        n = self.p.n_stem
+        self.geno = np.empty((0, n), np.int64)
+        self.clone = np.empty((0, n), np.int64)
+        self.lesion = np.empty(0, np.int64)
+        self.t = 0.0
+        self.first = {}                       # (lesion, event) -> age first seen
+
+    def run(self, until: float, step: float = 0.25) -> None:
+        p, mp = self.p, self.p.mutation
+        rate, onco, n_genes = _gene_tables(p)
+        mlh1 = bit("MLH1", 0) | bit("MLH1", 1)
+        args = (p.replacement_per_year, p.divisions_per_year, p.topology == "ring", True,
+                n_genes, rate, onco, mp.mu, mp.loh_factor, mp.oncogene_factor, mp.mmr_factor,
+                mlh1, bit("APC", 0), bit("APC", 1), bit("KRAS", 0), bit("KRAS", 1),
+                bit("TP53", 0), bit("TP53", 1), p.w_apc_null, p.w_kras, p.w_tp53_null,
+                p.div_apc_null, p.div_kras, p.div_tp53_null)
+        apc_null = bit("APC", 0) | bit("APC", 1)
+        while self.t < until - 1e-9:
+            dt = min(step, until - self.t)
+            new = np.flatnonzero((self.start >= self.t) & (self.start < self.t + dt))
+            if len(new):                                  # lesions starting now
+                self.geno = np.vstack([self.geno, np.full((len(new), p.n_stem), apc_null)])
+                self.clone = np.vstack([self.clone, np.zeros((len(new), p.n_stem), np.int64)])
+                self.lesion = np.concatenate([self.lesion, new])
+            if len(self.geno):
+                _evolve(self.geno, self.clone, dt, *args)
+                self._fission(dt)
+            self.t += dt
+            self._note_events()
+
+    def _fission(self, dt: float) -> None:
+        p = self.p
+        kras = ((self.geno & (bit("KRAS", 0) | bit("KRAS", 1))) != 0).mean(axis=1)
+        apc_null_bits = bit("APC", 0) | bit("APC", 1)
+        apc = ((self.geno & apc_null_bits) == apc_null_bits).mean(axis=1)
+        rate = (p.fission_per_year * (1 + (p.apc_fission_factor - 1) * apc)
+                * (1 + (p.kras_fission_factor - 1) * kras))
+        grow = self.rng.random(len(rate)) < -np.expm1(-rate * dt)
+        lost = self.rng.random(len(rate)) < -np.expm1(-p.fission_per_year * dt)
+        keep = ~lost
+        self.geno = np.vstack([self.geno[keep], self.geno[grow]])
+        self.clone = np.vstack([self.clone[keep], self.clone[grow]])
+        self.lesion = np.concatenate([self.lesion[keep], self.lesion[grow]])
+
+    def _note_events(self) -> None:
+        """Record the first age at which each lesion holds a crypt with a fixed second hit."""
+        for name, mask in (("KRAS", bit("KRAS", 0)), ("TP53-/-", bit("TP53", 0) | bit("TP53", 1)),
+                           ("SMAD4-/-", bit("SMAD4", 0) | bit("SMAD4", 1))):
+            hit = ((self.geno & mask) == mask).all(axis=1)
+            for les in np.unique(self.lesion[hit]):
+                self.first.setdefault((int(les), name), self.t)
+
+    def sizes(self) -> np.ndarray:
+        """Crypts per lesion (0 for lesions lost or not yet started)."""
+        return np.bincount(self.lesion, minlength=len(self.start))

@@ -84,3 +84,25 @@ def test_seed_abm_hands_a_niche_to_the_agent_model():
     assert (sim.pop.tmb[cells[:4]] >= 2).all()
     with pytest.raises(ValueError):
         seed_abm(sim, 0, codes[:5])
+
+
+def test_apc_null_crypts_grow_into_lesions_by_fission():
+    p = NicheModelParams(fission_per_year=0.01, apc_fission_factor=50.0)
+    pop = NichePopulation(20_000, p, seed=5)
+    pop.geno[:10] = APC_NULL                                    # 10 one-crypt lesions
+    pop.run(10.0, mutation=False)
+    sizes = sorted(len(v) for v in pop.lesions().values())
+    # each grows at 0.5 per year: e^5 ≈ 150 crypts after 10 years, on average
+    assert len(sizes) >= 8 and 40 < np.mean(sizes) < 400
+    assert pop.fixed(APC_NULL).sum() == sum(sizes)
+
+
+def test_lesions_grow_from_one_crypt_and_can_be_lost():
+    from tumorsim.niche_model import LesionPopulation
+    p = NicheModelParams(fission_per_year=0.01, apc_fission_factor=50.0)
+    les = LesionPopulation(np.zeros(200), p, seed=6)
+    les.run(10.0)
+    sizes = les.sizes()
+    assert sizes.max() > 50 and np.median(sizes) > 20          # e^(0.5·10) ≈ 150 on average
+    assert ((les.geno & APC_NULL) == APC_NULL).all()            # every lesion crypt APC-null
+    assert len(sizes) == 200 and sizes.sum() == len(les.geno)
