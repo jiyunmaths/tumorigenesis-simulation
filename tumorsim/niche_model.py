@@ -86,12 +86,19 @@ class NicheModelParams:
     # with median apc_fission_factor and spread apc_fission_sigma, and fission slows as the
     # lesion grows, by 1 / (1 + crypts / lesion_saturation_crypts). The three were fitted
     # to screening prevalence by age decade (advanced adenoma 2, 4.5, 7.8, 9.5 % in the
-    # 40s–70s; any adenoma 12 and 18 % in the 40s and 50s; docs/human_calibration.md),
-    # jointly with an initiation-rate multiplier of 0.5 used by scripts/run_hybrid.py.
-    # One fixed factor (20) gave 0 % adenomas at 50 and 93 % at 80.
-    apc_fission_factor: float = 3.0
-    apc_fission_sigma: float = 1.4
-    lesion_saturation_crypts: float = 800.0
+    # 40s–70s; any adenoma 12 and 18 % in the 40s and 50s), the size mix of detected
+    # adenomas (77/17/6 % ≤ 5, 6–9, ≥ 10 mm) and the growth of 6–9 mm adenomas on repeat
+    # CT colonography (≈ 45 % grow ≥ 20 % a year), jointly with the initiation rate, which
+    # needed no scaling (docs/human_calibration.md, scripts/run_hybrid.py fitgrowth).
+    # Prevalence alone could not separate growth from initiation; one fixed factor (20)
+    # gave 0 % adenomas at 50 and 93 % at 80.
+    apc_fission_factor: float = 30.0
+    apc_fission_sigma: float = 0.25
+    lesion_saturation_crypts: float = 30_000.0
+    # Lesion arrest: at this rate per year a growing lesion stops its APC-driven extra
+    # fission for good and drifts at the normal crypt rate (mean growth period 10 years).
+    # 0: lesions never arrest.
+    lesion_arrest_per_year: float = 0.1
     # Per-allele mutation probabilities per stem-cell division, from the genome-wide rate
     # (see HUMAN_RATES_PER_YEAR). Nicholson et al.'s marker-gene rate, 4.44e-6 per
     # division, predicts 15 % of crypts with a fixed driver by age 50 (observed ≈ 1 %).
@@ -249,6 +256,7 @@ class NichePopulation:
         # each lineage's APC fission factor, used if it becomes an APC-null lesion
         self.factor = self.p.apc_fission_factor * np.exp(
             self.p.apc_fission_sigma * self.rng.standard_normal(n_crypts))
+        self.arrested = np.zeros(n_crypts, bool)              # per lineage
         self.t = 0.0
         self.fissions = 0
 
@@ -281,8 +289,12 @@ class NichePopulation:
         lesion = np.flatnonzero(apc > 0)
         if len(lesion):                               # only APC-carrying crypts are boosted
             lin = self.lineage[lesion]
+            active = np.unique(lin)                   # lesions that exist can arrest
+            self.arrested[active] |= self.rng.random(len(active)) < -np.expm1(
+                -p.lesion_arrest_per_year * dt)
+            lin_factor = np.where(self.arrested, 1.0, self.factor)
             size = np.bincount(lin, weights=apc[lesion] == 1, minlength=len(self.lineage))[lin]
-            boost[lesion] = (1 + (self.factor[lin] - 1) * apc[lesion]) / (
+            boost[lesion] = (1 + (lin_factor[lin] - 1) * apc[lesion]) / (
                 1 + size / p.lesion_saturation_crypts)
         rate = p.fission_per_year * boost * (1 + (p.kras_fission_factor - 1) * kras)
         divide = np.flatnonzero(self.rng.random(len(rate)) < -np.expm1(-rate * dt))
@@ -356,6 +368,7 @@ class LesionPopulation:
         self.start = np.asarray(start_ages, float)
         self.factor = self.p.apc_fission_factor * np.exp(
             self.p.apc_fission_sigma * self.rng.standard_normal(len(self.start)))
+        self.arrested = np.zeros(len(self.start), bool)
         n = self.p.n_stem
         self.geno = np.empty((0, n), np.int64)
         self.clone = np.empty((0, n), np.int64)
@@ -391,16 +404,23 @@ class LesionPopulation:
         kras = ((self.geno & (bit("KRAS", 0) | bit("KRAS", 1))) != 0).mean(axis=1)
         apc_null_bits = bit("APC", 0) | bit("APC", 1)
         apc = ((self.geno & apc_null_bits) == apc_null_bits).mean(axis=1)
+        started = self.start < self.t + dt
+        self.arrested |= started & (self.rng.random(len(self.start))
+                                    < -np.expm1(-p.lesion_arrest_per_year * dt))
+        factor = np.where(self.arrested, 1.0, self.factor)
         size = np.bincount(self.lesion, minlength=len(self.start))[self.lesion]
-        rate = (p.fission_per_year * (1 + (self.factor[self.lesion] - 1) * apc)
+        rate = (p.fission_per_year * (1 + (factor[self.lesion] - 1) * apc)
                 / (1 + size / p.lesion_saturation_crypts)
                 * (1 + (p.kras_fission_factor - 1) * kras))
-        grow = self.rng.random(len(rate)) < -np.expm1(-rate * dt)
+        # copies per crypt over the step: Poisson with mean e^(rate·dt) − 1, which matches
+        # continuous growth on average (one Bernoulli fission per step undercounts it)
+        copies = self.rng.poisson(np.expm1(rate * dt))
         lost = self.rng.random(len(rate)) < -np.expm1(-p.fission_per_year * dt)
         keep = ~lost
-        self.geno = np.vstack([self.geno[keep], self.geno[grow]])
-        self.clone = np.vstack([self.clone[keep], self.clone[grow]])
-        self.lesion = np.concatenate([self.lesion[keep], self.lesion[grow]])
+        new = np.repeat(np.arange(len(rate)), copies)
+        self.geno = np.vstack([self.geno[keep], self.geno[new]])
+        self.clone = np.vstack([self.clone[keep], self.clone[new]])
+        self.lesion = np.concatenate([self.lesion[keep], self.lesion[new]])
 
     def _note_events(self) -> None:
         """Record the first age at which each lesion holds a crypt with a fixed second hit."""
@@ -427,13 +447,15 @@ def lesion_sizes(start_ages, ages, p: NicheModelParams | None = None, seed: int 
     a = p.apc_fission_factor * np.exp(p.apc_fission_sigma * rng.standard_normal(len(start)))
     f, K = p.fission_per_year, p.lesion_saturation_crypts
     n = np.zeros(len(start), np.int64)
+    arrested = np.zeros(len(start), bool)
     out, t = [], 0.0
     for age in ages:
         while t < age - 1e-9:
             h = min(dt, age - t)
             n[(start >= t) & (start < t + h)] = 1
             live = n > 0
-            birth = f * a[live] / (1 + n[live] / K)
+            arrested |= live & (rng.random(len(n)) < -np.expm1(-p.lesion_arrest_per_year * h))
+            birth = f * np.where(arrested[live], 1.0, a[live] / (1 + n[live] / K))
             n[live] += rng.poisson(np.minimum(n[live] * birth * h, 1e7))
             n[live] = np.minimum(n[live], 10_000_000)       # a lesion cannot outgrow the colon
             n[live] -= rng.binomial(n[live], -np.expm1(-f * h))

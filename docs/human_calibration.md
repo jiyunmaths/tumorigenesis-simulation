@@ -229,10 +229,10 @@ Two changes (`NicheModelParams`):
   `lesion_saturation_crypts`), so many lesions stop small.
 
 **Targets** (screening colonoscopy, average risk, sex-averaged): advanced adenoma (≥ 1 cm,
-≈ 10⁴ crypts) ≈ 2 % in the 40s (Korean, Israeli and US cohorts, 1–2 %), ≈ 4.5 % in the
+≈ 11,800 crypts) ≈ 2 % in the 40s (Korean, Israeli and US cohorts, 1–2 %), ≈ 4.5 % in the
 50s (Austria, Ferlitsch et al. 2011, 4.0 % at 50–54; Bavaria 5.9 % at 55–59), ≈ 7.8 % in
 the 60s and ≈ 9.5 % in the 70s (Bavarian screening colonoscopy, PLoS ONE 2011, 180,904
-screening colonoscopies, Table 2); any adenoma (≥ ≈ 2 mm, 600 crypts) ≈ 12 % in the 40s
+screening colonoscopies, Table 2); any adenoma (≥ 2 mm, ≈ 470 crypts) ≈ 12 % in the 40s
 and ≈ 18 % in the 50s. No sourced any-adenoma figures for the 60s and 70s were found, so
 they are not targeted. Crypt counts per adenoma size are uncertain within about 2×.
 
@@ -245,50 +245,70 @@ after 60; that was wrong for prevalence at 65–80. Lesions per colon are Poisso
 mean scaled by an initiation-rate multiplier, since the initiation rate rests on the
 order-of-magnitude mutation rates.
 
-**Fit.** Lesion size depends only on crypt fissions and losses, not on the stem cells
-inside, so growth and the initiation multiplier were fitted with a fast birth–death model
-of lesion size (`lesion_sizes`; `run_hybrid.py fitgrowth`, 2 × 300 colons per point; a
-270-point grid, then 192 points around its best), and checked with the full lesion
-simulation (300 colons, stem cells and mutation included):
+**Prevalence alone cannot separate growth from initiation.** Fitting growth and an
+initiation multiplier to the six prevalence targets with a fast birth–death model of lesion
+size (`lesion_sizes`; `run_hybrid.py fitgrowth`) leaves a ridge: fewer initiations trade
+off against more variable growth, and settings from (factor 2, spread 2.0, saturation 400,
+initiation ×0.25) to (factor 4, spread 1.2, saturation 1,200, initiation ×0.5) score within
+sampling noise. The interior point of that ridge (factor 3, spread 1.4, saturation 800,
+initiation ×0.5) also fails two independent checks: it predicts a size mix of 62 / 25 /
+13 % (≤ 5, 6–9, ≥ 10 mm) and that **no** 6–9 mm adenoma grows over 2.3 years, because
+early saturation stalls lesions at that size.
 
-| Age | Any adenoma: data | full model | Advanced: data | full model | One rate (20×), advanced |
-|---|---|---|---|---|---|
-| 45 | 12 % | **10.7 %** | 2 % | 1.3 % | 0 % |
-| 55 | 18 % | 20.7 % | 4.5 % | 2.3 % | 0 % |
-| 65 | — | 33 % | 7.8 % | 4.7 % | 1 % |
-| 75 | — | 47 % | 9.5 % | **9.0 %** | 22 % |
-| 80 | — | 53 % | — | 11.7 % | 44 % |
+**Size and growth data.** Two more targets: the size mix of adenomas found at screening
+(Tsai & Strum 2011: 75 / 18 / 7 % of 1,361 polyps; a review gives ≈ 80 % of adenomas
+< 5 mm; target 77 / 17 / 6 %), and the growth of 6–9 mm adenomas on repeat CT colonography
+(Pickhardt et al. 2013, Lancet Oncol, 306 polyps, mean age 57, mean interval 2.3 years:
+52 of 107 proven adenomas grew by ≥ 20 % volume a year; target ≈ 45 %; from secondary
+summaries of the paper). Crypt counts per size come from one density, 1.5 × 10⁴ per cm²
+(2 mm ≈ 470 crypts, 6 mm ≈ 4,240, 10 mm ≈ 11,800); size ratios do not depend on it, and
+volume scales as crypts^(3/2).
 
-The fast model at the same settings gives advanced 1.3, 3.8, 6.2, 11.3 % (the full run's
-lower 50s and 60s values are within its sampling error, ≈ ± 1.2 points with 300 colons).
+**No fixed-rate model fits all targets.** With per-lesion rates and saturation only, the
+best settings either fit growth and size mix (factor 8, spread 0.5) with adenomas in the
+40s at 3 % instead of 12 %, or fit prevalence with too many large adenomas and too little
+growth. The data need adenomas that appear early, mostly stay small, and are still
+growing at 6–9 mm.
 
-Chosen values: median factor **3**, spread **1.4** (mean factor ≈ 8), saturation **800
-crypts**, initiation multiplier **0.5** (i.e. about half the APC-null initiations the
-mutation rates give; for a two-hit gene, roughly a 30 % lower per-allele rate). These are
-not uniquely determined. Many settings score within the sampling noise of the best
-(losses 1.0–2.1): fewer initiations trade off against more variable growth, and the six
-targets cannot separate four parameters. The refined grid's nominal best (factor 2,
-spread 2.0, saturation 400, initiation ×0.25) sits on its edges and implies single lesions
-growing 50× faster or slower than the median, so the less extreme interior point was kept
-(`outputs/hybrid/growth_fit.json` records both grids and the reason).
+**Lesion arrest.** At rate `lesion_arrest_per_year` a growing lesion stops its APC-driven
+extra fission for good and then drifts at the normal crypt rate. With it, a joint fit to
+all targets (prevalence, size mix, growth; 360 + 216 grid points) gives:
+
+* **APC fission factor 30**, spread 0.25: lesions grow fast and similarly (net ≈ 0.2 per
+  year, doubling every ≈ 3.5 years);
+* **arrest 0.1 per year**: growth lasts 10 years on average;
+* saturation 3 × 10⁴ crypts (weak);
+* **initiation ×1**: the initiation rate from the mutation-rate estimates needs no
+  scaling once growth is pinned down by size and growth data.
+
+Arrest 0.1 per year and initiation ×1 also hold in the second-best fit (factor 20, spread
+0.5, saturation 10⁴). Checks, from runs independent of the fit (the fit's own read-outs are
+optimistic, since the best of many noisy grid points is selected):
+
+| | Data | Fast model (1,200 colons) | Full lesion simulation (300 colons) |
+|---|---|---|---|
+| Any adenoma, 40s / 50s | 12 / 18 % | ≈ 14 / 31 % | 13 / 28 % |
+| Advanced, 40s / 50s / 60s / 70s | 2 / 4.5 / 7.8 / 9.5 % | ≈ 0.7 / 3.5 / 7 / 13 % | 0.7 / 1.7 / 5.7 / 8.0 % |
+| Size mix ≤ 5 / 6–9 / ≥ 10 mm | 77 / 17 / 6 % | — | 68 / 26 / 6 % |
+| 6–9 mm adenomas growing ≥ 20 %/yr | ≈ 45 % | — | 33 % (18 lesions) |
 
 ![Adenoma prevalence by age](figures/adenoma_age_curve.png)
 
-**Progression.** With fewer initiations, a crypt with APC loss and KRAS appears in 0.3 %
-of people by 75–80 (2 lesions in 300 colons), as does APC with TP53 loss. That is below
-the lifetime colorectal cancer risk (≈ 4–5 %); the model has only four driver genes, and
-this rate rests on the KRAS hotspot rate estimate. Crypts with APC loss and KRAS form
-adenomas in the agent model.
+**Progression.** With these settings, a crypt carrying APC loss and KRAS appears in 2.3 %
+of people by 80 (7 lesions in 300 colons; 0.7 % by 65), and APC with TP53 or SMAD4 loss in
+0.3 %. The cumulative colorectal cancer risk to age 80 is about 3 %; the model has four
+driver genes and no further steps to cancer, so this is an order-of-magnitude agreement.
+Crypts with APC loss and KRAS form adenomas in the agent model (all 12 handed over in
+earlier runs).
 
 **Open issues.**
-* The growth and initiation parameters are not identifiable from prevalence alone; size
-  distributions of adenomas (or growth on repeat colonoscopy) would separate them.
-* Advanced adenomas in the 50s–60s are on the low side in the full simulation (2.3 % and
-  4.7 % against 4.5 % and 7.8 %), within its sampling error of the fast model's 3.8 and
-  6.2 % but low against the data.
-* Size thresholds rest on a crypt-density estimate that is uncertain within about 2×.
-* Any-adenoma prevalence in the 60s and 70s is predicted (33 % and 47 %), not checked.
-* Progression to KRAS is rare (0.3 % by 80); it depends on the KRAS rate estimate.
+* Any-adenoma prevalence in the 50s is high (28–31 % against 18 %; Asian cohorts report up
+  to 33 %), and advanced adenomas in the 40s low (0.7 % against 2 %).
+* Regression is not modelled: 28 % of all 6–9 mm polyps shrank on CT colonography, while
+  arrested lesions here only drift slowly. Part of that may be measurement variability.
+* Pickhardt et al.'s figures come from secondary summaries; the growth check in the full
+  simulation rests on only 18 lesions of 6–9 mm.
+* The size thresholds rest on a crypt density uncertain within about 2×.
 * The agent model's spatial phase lasts 90 days and has no crypt fission, so it shows
   each lesion's immediate fate, not years of adenoma growth.
 
@@ -298,8 +318,8 @@ adenomas in the agent model.
 2. ~~Proliferation profile (targets 2–5)~~ done in 2D.
 3. ~~Mutant niche advantage (target 9)~~ emerges in 2D for APC and KRAS.
 4. ~~Geometry scaled to human crypts (target 1)~~ done in 2D; the 3D patch is next.
-5. ~~The hybrid time-scale model (targets 8, 10–12)~~ niche model with variable,
-   saturating APC-driven fission and pooled initiations fitted jointly to screening
-   prevalence by age; the hybrid carries lesions to spatial adenomas. Next: adenoma size
-   distributions to separate growth from initiation, crypt fission in the agent model,
-   and the 3D patch at human size.
+5. ~~The hybrid time-scale model (targets 8, 10–12)~~ niche model with fast APC-driven
+   fission, lesion arrest and the unscaled initiation rate, fitted to screening prevalence,
+   adenoma size mix and growth on repeat CT colonography; the hybrid carries lesions to
+   spatial adenomas. Next: lesion regression, crypt fission in the agent model, and the
+   3D patch at human size.
