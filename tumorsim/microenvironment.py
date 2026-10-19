@@ -40,13 +40,18 @@ def neg_laplacian(*shape: int) -> sp.csr_matrix:
 
 def solve_steady(lap: sp.csr_matrix, sink: np.ndarray, exchange: np.ndarray,
                  c_blood: float, source: np.ndarray, guess: np.ndarray | None = None,
-                 rtol: float = 1e-10) -> np.ndarray:
+                 rtol: float = 1e-10, matrix_free: bool = False) -> np.ndarray:
     """Solve the symmetric positive-definite system. 2D: with a guess (the previous
     field), Jacobi-preconditioned conjugate gradients; otherwise, or if CG fails, a direct
     sparse solve. 3D: always conjugate gradients (the matrix-free numba solver, or scipy
     without numba), starting from zero when there is no previous field; a direct 3D solve
-    takes about a minute."""
+    takes about a minute. `matrix_free` uses the numba solver for a 2D grid too, as a 3D
+    grid one site thick (its periodic middle axis then adds nothing to the stencil)."""
     shape = sink.shape
+    if matrix_free and len(shape) == 2 and _fields3d is not None:
+        as3 = lambda a: None if a is None else np.asarray(a).reshape(shape[0], 1, shape[1])  # noqa: E731
+        return solve_steady(lap, as3(sink), as3(exchange), c_blood, as3(source), as3(guess),
+                            rtol).reshape(shape)
     if len(shape) == 3 and _fields3d is not None:
         x = (np.zeros(shape) if guess is None
              else np.array(guess, dtype=np.float64, order="C", copy=True))
@@ -69,6 +74,8 @@ def solve_steady(lap: sp.csr_matrix, sink: np.ndarray, exchange: np.ndarray,
 class Microenvironment:
     def __init__(self, tissue: Tissue, p: FieldParams):
         self.tissue, self.p = tissue, p
+        if p.solver not in ("auto", "matrix_free"):
+            raise ValueError(f"fields.solver must be 'auto' or 'matrix_free', not {p.solver!r}")
         self.lap = neg_laplacian(*tissue.shape)
         self.lumen = tissue.types == LUMEN
         self.exchange = np.where(tissue.types == VESSEL, p.vessel_exchange, 0.0)
@@ -77,6 +84,8 @@ class Microenvironment:
         self.wnt = self._signal(tissue.wnt_source, p.wnt_length_um)
         self.bmp = self._signal(tissue.bmp_source, p.bmp_length_um)
         self.egf = self._signal(tissue.egf_source, p.egf_length_um)
+        self.niche = (self._signal(tissue.wnt_source, p.niche_length_um) if p.niche_length_um > 0
+                      else np.zeros(tissue.shape))
 
     def set_perfused(self, perfused: np.ndarray) -> None:
         """Capillary sites that exchange O2 and glucose with blood (original + new)."""
@@ -90,7 +99,7 @@ class Microenvironment:
             return np.zeros(self.tissue.shape)
         a = self._a(length_um)
         sink = np.full(self.tissue.shape, a)
-        return solve_steady(self.lap, sink, np.zeros_like(sink), 0.0, a * strength,
+        return self._solve(sink, np.zeros_like(sink), 0.0, a * strength,
                             guess=previous)
 
     def vegf(self, occupied: np.ndarray, o2_threshold: float, length_um: float,
@@ -98,6 +107,9 @@ class Microenvironment:
         """VEGF from hypoxic cells: strength max(0, 1 − O2/threshold) at occupied sites."""
         hypoxic = np.clip(1.0 - self.o2 / o2_threshold, 0.0, 1.0) * occupied
         return self.secreted(hypoxic, length_um, previous)
+
+    def _solve(self, *args, **kw) -> np.ndarray:
+        return solve_steady(self.lap, *args, matrix_free=self.p.solver == "matrix_free", **kw)
 
     def _a(self, length_um: float) -> float:
         return (self.tissue.dx / length_um) ** 2
@@ -108,7 +120,7 @@ class Microenvironment:
         sink = np.full(self.tissue.shape, self._a(length_um))
         # no guess: 2D keeps the direct solve (bit-for-bit reproducible results) and 3D
         # starts conjugate gradients from zero (see solve_steady)
-        c = solve_steady(self.lap, sink, np.zeros_like(sink), 0.0, source.astype(float))
+        c = self._solve(sink, np.zeros_like(sink), 0.0, source.astype(float))
         epi_max = c[self.tissue.types == EPITHELIUM].max()
         return c / epi_max if epi_max > 0 else np.zeros_like(c)
 
@@ -124,5 +136,5 @@ class Microenvironment:
     def _nutrient(self, occupied, c_blood, l_cell, l_stroma, l_lumen, previous) -> np.ndarray:
         sink = np.where(self.lumen, self._a(l_lumen), self._a(l_stroma))
         sink = np.where(occupied, self._a(l_cell), sink)
-        return solve_steady(self.lap, sink, self.exchange, c_blood, np.zeros(self.tissue.shape),
+        return self._solve(sink, self.exchange, c_blood, np.zeros(self.tissue.shape),
                             guess=previous)

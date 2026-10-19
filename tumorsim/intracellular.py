@@ -31,7 +31,11 @@ class Inputs:
     glucose: np.ndarray
     contact: np.ndarray
     damage: np.ndarray
+    niche: np.ndarray | None = None      # stem-cell niche signal; None = zero everywhere
 
+    def __post_init__(self):
+        if self.niche is None:
+            self.niche = np.zeros_like(np.asarray(self.wnt, dtype=float))
 
 @dataclass
 class Modifiers:
@@ -73,8 +77,12 @@ class _Drive:
     """Terms that depend only on inputs and genotype, fixed over one `integrate` call."""
 
     def __init__(self, inp: Inputs, mod: Modifiers, p: IntracellularParams):
-        ras = mod.kras_active + (1.0 - mod.kras_active) * inp.egf / (inp.egf + p.K_egf)
-        self.L_bcat = p.k_bcat * (1.0 + p.r_destruction * mod.apc * (1.0 - inp.wnt))
+        egf = inp.egf
+        if p.egfr_restraint > 0:
+            egf = egf * (1.0 - p.egfr_restraint * inp.niche)
+        ras = mod.kras_active + (1.0 - mod.kras_active) * egf / (egf + p.K_egf)
+        self.L_bcat = p.k_bcat * (1.0 + p.r_destruction * mod.apc
+                                  * (1.0 - p.wnt_max_inhibition * inp.wnt))
         self.P_erk = p.k_erk * ras
         self.nutrient = _nutrient_factor(inp, p)
         self.P_rb = mod.rb1 * p.kR

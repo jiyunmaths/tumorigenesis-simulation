@@ -165,7 +165,7 @@ class Simulation:
         return ic.Inputs(wnt=self.micro.wnt[at], egf=self.micro.egf[at],
                          bmp=self.micro.bmp[at], o2=self.micro.o2[at],
                          glucose=self.micro.glucose[at], contact=contact,
-                         damage=self.pop.damage[idx])
+                         damage=self.pop.damage[idx], niche=self.micro.niche[at])
 
     def _crowding(self, cells: np.ndarray) -> np.ndarray:
         """Contact signal for off-layer cells: the occupied fraction of the neighbouring
@@ -281,6 +281,18 @@ class Simulation:
         s = pop.slot[i]
         d = crypt.push_direction(s, self.rng)
         target = s + d
+        rep = self.cfg.geometry.niche_replacement
+        if rep >= 0 and crypt.height[s] <= crypt.niche_height:
+            lo, hi = crypt.niche_bounds
+            gaps = lo + np.flatnonzero(occ[lo: hi + 1] < 0)
+            if len(gaps):
+                # a niche cell was lost: the daughter fills the space (replacement by loss)
+                d = 1 if gaps[np.argmin(np.abs(gaps - s))] > s else -1
+                target = s + d
+            elif self.rng.random() >= rep:
+                # asymmetric division: the daughter leaves at the niche edge on side d and
+                # pushes the wall above; the niche cells, the mother included, stay put
+                target = lo - 1 if d < 0 else hi + 1
         self._count("births", i)
         self._exit_mitosis(i)
         if not 0 <= target < len(occ):          # dividing at the extrusion point

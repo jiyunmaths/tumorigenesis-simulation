@@ -57,8 +57,9 @@ def seed_cell(sim: Simulation, i: int, hits: list[tuple[str, int]]) -> None:
     sim._note_lineage(i)
 
 
-def one_run(dim: int, name: str, seed: int, max_days: float) -> dict:
-    cfg = Config.from_yaml(CONFIG[dim])
+def one_run(dim: int, name: str, seed: int, max_days: float, config: str | None = None) -> dict:
+    cfg = Config.from_yaml(config or CONFIG[dim])
+    cfg.mutation.mu = 0.0                             # no new driver mutations
     sim = Simulation(cfg, seed=seed)
     sim.run(BURN_IN_DAYS * 24)                        # identical for every genotype
     pick = np.random.default_rng(10_000 + seed)       # same slots for every genotype
@@ -96,21 +97,23 @@ def one_run(dim: int, name: str, seed: int, max_days: float) -> dict:
     for tr in trials:
         tr["niche"] = len(tr["niche"])
         tr["outcome"] = tr["outcome"] or "unresolved"
-    return dict(dim=dim, genotype=name, seed=seed, burn_in_days=BURN_IN_DAYS,
+    return dict(dim=dim, genotype=name, seed=seed, config=config or CONFIG[dim],
+                burn_in_days=BURN_IN_DAYS,
                 days=round(sim.t / 24 - BURN_IN_DAYS, 3),
                 niche_size=trials[0]["niche"], trials=trials)
 
 
 def run(args) -> None:
     lo, _, hi = args.seeds.partition("-")
-    out = OUT / f"{args.dim}d" / args.genotype.replace("/", "")
+    out = OUT / (args.tag or f"{args.dim}d") / args.genotype.replace("/", "")
     out.mkdir(parents=True, exist_ok=True)
     for seed in range(int(lo), int(hi or lo) + 1):
         path = out / f"seed{seed}.json"
         if path.exists() and not args.overwrite:
             print(f"skip {path} (exists)")
             continue
-        res = one_run(args.dim, args.genotype, seed, args.max_days or MAX_DAYS[args.dim])
+        res = one_run(args.dim, args.genotype, seed, args.max_days or MAX_DAYS[args.dim],
+                      args.config)
         path.write_text(json.dumps(res))
         k = [t["outcome"] for t in res["trials"]]
         print(f"{args.dim}D {args.genotype} seed {seed}: fixed {k.count('fixed')}, lost "
@@ -159,13 +162,13 @@ def analyse(args) -> None:
     print("P_R = wins / (wins + losses) of the seeded clone at its niche boundary; 95 % CI by")
     print("resampling crypts. Fixation probability with an exact 95 % CI over crypts.")
     print("Published P_R: Vermeulen et al. 2013, mouse proximal small intestine, N = 5.\n")
-    head = (f"{'':4}{'genotype':<9}{'crypts':>7}{'fixed':>7}{'lost':>6}{'open':>6}"
+    head = (f"{'':10}{'genotype':<9}{'crypts':>7}{'fixed':>7}{'lost':>6}{'open':>6}"
             f"{'P(fix) [95% CI]':>22}{'neutral 1/N':>12}{'P_R [95% CI]':>22}"
             f"{'published P_R':>20}{'ring model P(fix)':>19}{'λ /day':>8}")
     print(head)
-    for dim in (2, 3):
+    for tag in sorted(d.name for d in OUT.iterdir() if d.is_dir() and d.name != "logs"):
         for name in GENOTYPES:
-            files = sorted((OUT / f"{dim}d" / name.replace("/", "")).glob("seed*.json"))
+            files = sorted((OUT / tag / name.replace("/", "")).glob("seed*.json"))
             if not files:
                 continue
             runs = [json.loads(f.read_text()) for f in files]
@@ -179,7 +182,7 @@ def analyse(args) -> None:
             pub_s = f"{pub[0]:.2f}" + (f" [{pub[1]:.2f}–{pub[2]:.2f}]" if pub[1] else "")
             N = runs[0]["niche_size"]
             p = fixed / max(fixed + lost, 1)
-            print(f"{dim}D  {name:<9}{n:>7}{fixed:>7}{lost:>6}{n - fixed - lost:>6}"
+            print(f"{tag:<10}{name:<9}{n:>7}{fixed:>7}{lost:>6}{n - fixed - lost:>6}"
                   f"{f'{p:.2f} [{lo:.2f}–{hi:.2f}]':>22}{1 / N:>12.2f}"
                   f"{f'{pr:.2f} [{plo:.2f}–{phi:.2f}]':>22}{pub_s:>20}"
                   f"{ring_fixation(pr, N):>19.2f}"
@@ -236,6 +239,8 @@ def main() -> None:
     r.add_argument("--seeds", default="1-10", help="e.g. 1-30")
     r.add_argument("--max-days", type=float, default=None)
     r.add_argument("--overwrite", action="store_true")
+    r.add_argument("--config", default=None, help="YAML config (default: no_mutation[_3d])")
+    r.add_argument("--tag", default=None, help="output folder name (default: 2d / 3d)")
     sub.add_parser("analyse")
     ra = sub.add_parser("rates")
     ra.add_argument("--dim", type=int, choices=(2, 3), required=True)

@@ -19,6 +19,14 @@ class GeometryParams:
     vessel_spacing: int = 8      # rows between pericryptal capillaries
     wnt_source_radius: int = 2   # stroma sites within this distance of the base secrete Wnt
     bmp_source_rows: int = 12    # intercrypt stroma rows below the surface that secrete BMP
+    # 2D stem-cell niche: the base plus this many slots up each wall (0: the base only, the
+    # original rule; 2 gives the 7 functional stem cells of human colon, Nicholson 2018)
+    niche_height: int = 0
+    # Probability that a niche division may displace niche neighbours (the original chain
+    # push). Otherwise the daughter leaves the niche at its edge and niche cells stay put,
+    # so stem cells are replaced far less often than they divide. Negative: the original
+    # rule for every division (each division can displace neighbours).
+    niche_replacement: float = -1.0
     # 3D only
     grid_crypts: int = 3         # crypts per side of the square patch (3 → 3 × 3)
     lumen_radius: float = 1.5    # crypt lumen = sites closer than this to the crypt axis
@@ -37,6 +45,10 @@ class GeometryParams:
 @dataclass
 class FieldParams:
     update_interval_h: float = 0.5
+    # "auto": scipy in 2D (the reference path, bit-exact with earlier results) and the
+    # matrix-free numba solver in 3D; "matrix_free": the numba solver in 2D as well, much
+    # faster on large 2D grids (a 2D grid is solved as a 3D grid one site thick)
+    solver: str = "auto"
     vessel_exchange: float = 5.0         # Robin coefficient at capillary sites (grid units)
     o2_blood: float = 40.0               # mmHg
     o2_length_cell_um: float = 100.0
@@ -49,6 +61,9 @@ class FieldParams:
     wnt_length_um: float = 200.0
     bmp_length_um: float = 80.0
     egf_length_um: float = 100.0
+    # short-range stem-cell niche signal from the Wnt-secreting stroma at the crypt base;
+    # 0 switches it off (see IntracellularParams.egfr_restraint)
+    niche_length_um: float = 0.0
 
 
 @dataclass
@@ -56,8 +71,17 @@ class IntracellularParams:
     # upstream signalling
     k_bcat: float = 0.5          # β-catenin turnover (1/h)
     r_destruction: float = 6.0   # APC destruction-complex strength
+    # Largest fraction of APC-driven β-catenin destruction that Wnt can block. 1: full Wnt
+    # reaches the APC-null level. Below 1, physiological Wnt leaves β-catenin well short
+    # of the APC-null level, as in real crypts.
+    wnt_max_inhibition: float = 1.0
     k_erk: float = 1.0
     K_egf: float = 1.0
+    # LRIG1-like restraint of EGFR signalling by the niche signal: effective EGF is
+    # egf · (1 − egfr_restraint · niche). Stem cells then cycle more slowly than transit
+    # cells, and oncogenic KRAS, which bypasses EGFR, escapes it (Powell et al. 2012 Cell;
+    # Wong et al. 2012 Nat Cell Biol). 0: off.
+    egfr_restraint: float = 0.0
     w_bcat: float = 1.0          # weight of β-catenin in mitogenic drive S
     w_erk: float = 0.1           # weight of ERK in S
     o2_hypoxic: float = 5.0      # mmHg; below this the drive is scaled down linearly

@@ -31,14 +31,20 @@ class Crypt:
     base_lo: int            # first/last slot index on the crypt base
     base_hi: int
     height: np.ndarray      # (L,) path distance from the base in sites
+    niche_height: int = 0   # the niche is the slots with height <= this
 
     def __len__(self) -> int:
         return len(self.slots)
 
     @property
     def base_slots(self) -> np.ndarray:
-        """Slots of the stem-cell niche (height 0)."""
-        return np.flatnonzero(self.height == 0)
+        """Slots of the stem-cell niche (height <= niche_height; the base by default)."""
+        return np.flatnonzero(self.height <= self.niche_height)
+
+    @property
+    def niche_bounds(self) -> tuple[int, int]:
+        """First and last chain slot of the niche (it is contiguous)."""
+        return self.base_lo - self.niche_height, self.base_hi + self.niche_height
 
     def push_direction(self, slot: int, rng: np.random.Generator) -> int:
         """Direction in which a division at `slot` displaces its neighbours."""
@@ -124,7 +130,7 @@ class Tissue(_Grid):
 
         idx = np.arange(len(slots))
         height = np.maximum(np.maximum(base_lo - idx, idx - base_hi), 0)
-        return Crypt(k, slots, base_lo, base_hi, height)
+        return Crypt(k, slots, base_lo, base_hi, height, p.niche_height)
 
     def _place_vessels(self) -> None:
         p = self.p
