@@ -17,10 +17,13 @@ Design rules this script follows, because earlier versions got them wrong:
   carcinoma-free time, never by a median over progressing runs alone.
 * **Seeds are matched, not independent.** Arms run with the same seed start from the same
   tissue and share their random history until the arms first draw differently, so
-  same-seed runs are treated as matched pairs. Different seeds are assumed independent.
-  Comparisons use exact paired tests (Wilcoxon signed-rank, McNemar, and a within-pair
-  label swap), never independent-sample tests, and never overlapping intervals. With
-  5 pairs the smallest attainable two-sided p is 2/32 = 0.0625.
+  same-seed runs are treated as matched pairs. Comparisons use exact paired tests, never
+  independent-sample tests or overlapping intervals, and their p-values are conditional
+  on assumptions that seed matching alone does not establish: pairs from different seeds
+  are independent; for Wilcoxon signed-rank, the within-pair log ratio is symmetric about
+  zero under the null; for the paired permutation and exact McNemar tests, the arm labels
+  are exchangeable within each pair under the null. With 5 pairs the smallest attainable
+  two-sided p is 2/32 = 0.0625.
 """
 from __future__ import annotations
 
@@ -286,7 +289,9 @@ def editing() -> None:
         on = [data["on"][s] for s in seeds]
         off = [data["off"][s] for s in seeds]
         print(f"\nPaired comparisons, immunity on vs off, matched by seed ({len(seeds)} pairs;")
-        print("exact, two-sided; assumes pairs are independent of each other):")
+        print("exact, two-sided). p-values assume: pairs independent of each other; Wilcoxon,")
+        print("log ratio symmetric about 0 under the null; permutation and McNemar, labels")
+        print("exchangeable within pairs under the null. Seed matching alone does not ensure these.")
         ratios = [o["size"] / x["size"] for x, o in zip(on, off)]
         p_size = wilcoxon([np.log(r) for r in ratios], method="exact").pvalue
         print(f"  tumour cells at day 120: smaller with immunity in {sum(r > 1 for r in ratios)}/"

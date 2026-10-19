@@ -437,20 +437,30 @@ progressed. Five runs per arm do not establish a timing effect in either directi
 
 **Matched comparisons.** The two arms are not independent samples: runs with the same seed
 start from the same tissue and share their random history until the arms first draw
-differently. Same-seed runs are therefore treated as matched pairs, assuming only that
-different seeds are independent, and compared with exact paired tests (`analyse_immune`).
+differently. Same-seed runs are therefore treated as matched pairs and compared with exact
+paired tests (`analyse_immune`). The p-values are conditional on assumptions that seed
+matching alone does not establish:
+
+- pairs from different seeds are independent of each other;
+- Wilcoxon signed-rank (size): under the null, the within-pair log ratio off/on is
+  symmetric about zero;
+- paired permutation (carcinoma-free time) and exact McNemar (incidence): under the null,
+  the "on" and "off" labels are exchangeable within each pair.
+
 With 5 pairs the smallest attainable two-sided p is 2/32 = 0.0625.
 
 - **Tumour size:** smaller with immunity in all 5 pairs, so the direction is consistent.
   The magnitude is not: within-pair ratios range from 1.4× to 16.4× (median 9.2×; ratio of
-  arm medians 8.6×). Wilcoxon signed-rank p = 0.0625, the smallest value five pairs allow.
+  arm medians 8.6×). Wilcoxon signed-rank p = 0.0625 under the assumptions above, the
+  smallest value five pairs allow.
 - **Carcinoma incidence:** 3/5 vs 5/5, two discordant pairs, exact McNemar p = 0.50. Not
   established.
 - **Carcinoma-free time:** +20 d restricted mean with immunity, paired permutation
   p = 0.19. Not established.
 
-These are descriptions of how consistent the matched differences are, not tests that
-could have reached significance; a non-significant result is not evidence of no effect.
+These p-values hold only under the assumptions listed; read them as descriptions of how
+consistent the matched differences are, not as tests that could have reached significance.
+A non-significant result is not evidence of no effect.
 
 ### 7. The driver controls in 3D: the same steps; immune effects comparable only early
 
@@ -544,7 +554,7 @@ immune parameters were calibrated in either geometry.
    selection from mutation supply and demographic differences between arms, and MHC-I loss
    is near fixation by day 120 even without immunity (§6). Tumours are smaller with
    immunity in all 5 seed-matched pairs (within-pair ratio 1.4–16.4×; paired p = 0.0625,
-   the minimum for 5 pairs). Differences in carcinoma incidence (3/5 vs 5/5) and timing
+   the minimum for 5 pairs, conditional on the assumptions in §6). Differences in carcinoma incidence (3/5 vs 5/5) and timing
    (the Kaplan–Meier median and restricted mean disagree) are not established. A lower mutation rate, or
    competition between pre-existing clones with further mutation switched off, could
    address selection.

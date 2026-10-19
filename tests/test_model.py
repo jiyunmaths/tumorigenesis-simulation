@@ -343,3 +343,21 @@ def test_evolution_run_names_include_dimension(monkeypatch):
         seen[cfg] = seen.pop("out")
     assert seen["configs/3d.yaml"] == "outputs/evolution/fap_seed4_3d"
     assert seen[None] == "outputs/evolution/fap_seed4"
+
+
+def test_run_records_code_state_from_its_start(tmp_path, monkeypatch, capsys):
+    """run.json pins the code as the run started: revision, dirty flag and a hash of the
+    model sources, plus whether that changed before the run finished."""
+    import json
+    import sys
+    from tumorsim.cli import run_evolution
+
+    out = tmp_path / "run"
+    monkeypatch.setattr(sys, "argv", ["run_evolution", "--days", "1", "--seed", "1",
+                                      "--snapshot-every", "100", "--out", str(out)])
+    run_evolution.main()
+    meta = json.loads((out / "run.json").read_text())
+    code = meta["code"]
+    assert len(code["source_sha256"]) == 64 and code["captured"] < meta["written"]
+    assert meta["code_changed_during_run"] is False
+    assert code == {**code, "source_sha256": run_evolution.code_state()["source_sha256"]}

@@ -32,19 +32,19 @@ def plot_snapshot(sim, snap: dict, path: str) -> None:
         viz.plot_genotype_snapshot(sim, snap, path)
 
 
-def provenance(sim, cfg, args, seed: int) -> dict:
-    """Everything needed to reproduce a run: the fully resolved config (not a path to a
-    mutable YAML file), the command line, the code revision and the environment."""
-    import platform
+def code_state() -> dict:
+    """The code a run uses: git revision, whether the tree is dirty, and a hash of the
+    model sources. Taken when the run starts, since the tree can change while it runs
+    (runs made before this recorded the revision at the end, which could be wrong)."""
+    import hashlib
     import subprocess
-    import sys
 
-    from tumorsim.config import as_dict
+    root = Path(__file__).resolve().parents[2]
 
     def git(*cmd):
         try:
             r = subprocess.run(["git", *cmd], capture_output=True, text=True, timeout=10,
-                               cwd=Path(__file__).resolve().parents[2])
+                               cwd=root)
             return r.stdout.strip() or None if r.returncode == 0 else None
         except Exception:
             return None
@@ -52,7 +52,27 @@ def provenance(sim, cfg, args, seed: int) -> dict:
     revision = git("rev-parse", "HEAD")
     if revision is not None and not re.fullmatch(r"[0-9a-f]{40}", revision):
         revision = None                            # e.g. "HEAD" echoed outside a repository
+    package = Path(__file__).resolve().parents[1]  # the tumorsim package actually imported
+    digest = hashlib.sha256()
+    for f in sorted(package.rglob("*.py")):
+        digest.update(f.relative_to(package).as_posix().encode() + b"\0" + f.read_bytes())
+    return dict(revision=revision, dirty=bool(git("status", "--porcelain")),
+                source_sha256=digest.hexdigest(),
+                captured=datetime.now().astimezone().isoformat(timespec="seconds"),
+                note=None if revision else
+                "no git revision: results cannot be tied to a code version")
 
+
+def provenance(sim, cfg, args, seed: int, code: dict) -> dict:
+    """Everything needed to reproduce a run: the fully resolved config (not a path to a
+    mutable YAML file), the command line, the code state at the start of the run and the
+    environment."""
+    import platform
+    import sys
+
+    from tumorsim.config import as_dict
+
+    end = code_state()
     return dict(
         run=dict(dim=cfg.geometry.dim, seed=seed, days=args.days, scenario=cfg.mutation.scenario,
                  initial_genotype=args.initial_genotype, initial_crypt=args.initial_crypt,
@@ -62,9 +82,9 @@ def provenance(sim, cfg, args, seed: int) -> dict:
         effective=dict(immune_max_cells=sim.immune.max_cells,   # caps after domain scaling
                        max_tips=sim.vasc.max_tips, cap_scale=round(sim.cap_scale, 4)),
         command=" ".join(sys.argv),
-        code=dict(revision=revision, dirty=bool(git("status", "--porcelain")),
-                  note=None if revision else
-                  "no git revision: results cannot be tied to a code version"),
+        code=code,                                 # as the run started
+        code_changed_during_run=(end["revision"], end["source_sha256"])
+        != (code["revision"], code["source_sha256"]),
         environment=dict(python=sys.version.split()[0], platform=platform.platform(),
                          numpy=__import__("numpy").__version__,
                          numba=getattr(__import__("tumorsim.intracellular",
@@ -125,6 +145,7 @@ def main() -> None:
 
     initial = ({args.initial_crypt: args.initial_genotype.split("+")}
                if args.initial_genotype else None)
+    code = code_state()                              # before any simulation time passes
     sim = Simulation(cfg, seed=seed, initial_genotypes=initial, initial_tmb=args.initial_tmb)
     if initial:
         print(f"crypt {args.initial_crypt} base cells start as {args.initial_genotype} "
@@ -162,7 +183,7 @@ def main() -> None:
         {k: round(v / 24, 2) for k, v in {**sim.milestones, **sim.recorder.endpoints}.items()},
         indent=2))
     np.savez_compressed(out / "cells_final.npz", **final_cell_table(sim))
-    (out / "run.json").write_text(json.dumps(provenance(sim, cfg, args, seed), indent=2))
+    (out / "run.json").write_text(json.dumps(provenance(sim, cfg, args, seed, code), indent=2))
 
     print("\nmilestones (day):")
     for name, t in sim.milestones.items():

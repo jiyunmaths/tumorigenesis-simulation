@@ -45,13 +45,42 @@ ARMS = {"2": "2D", "2n": "2D, immune off", "3": "3D", "3n": "3D, immune off",
 DIM = {"2": 2, "2n": 2, "3": 3, "3n": 3, "3f": 3}
 CRYPT_SLOTS = {2: 92, 3: 624}
 STROMA_SITES = {2: 3152, 3: 56925}
-W = 24
+W = 30
 EARLY_DAYS = (15, 20, 25)
 DAY = 40.0
 MILESTONES = (("APC-null crypt", "APC-null crypt, whole (day)"),
               ("APC-null crypt base and walls", "  base and walls only (day)"),
               ("adenoma", "adenoma (day)"), ("carcinoma", "carcinoma (day)"),
               ("angiogenesis", "angiogenesis (day)"))
+
+
+# Runs made before both conversion endpoints were recorded. In 3D the single
+# "APC-null crypt" milestone meant the whole epithelium until about 11:00 on 2026-10-18,
+# then base and walls until commit c31a714 restored the whole-epithelium meaning and added
+# a separate base-and-walls endpoint. Which rule a run used follows from when it started
+# (run.json "written" minus the run time in its log); run.json's revision cannot tell,
+# because older runs recorded it when they finished. The other endpoint was not recorded.
+LEGACY_CONVERSION = {
+    "control_APC+KRAS+TP53+SMAD4_seed1_3d_fixedcap": "whole",           # started 09:58
+    "control_APC+KRAS+TP53+SMAD4_seed2_3d_fixedcap": "whole",           # started 10:24
+    "control_APC+KRAS+TP53+SMAD4_seed3_3d_fixedcap": "base and walls",  # started 11:17
+}
+WHOLE, BASE = "APC-null crypt", "APC-null crypt base and walls"
+NOT_RECORDED = "not recorded"
+
+
+def conversion(name: str, ms: dict, dim: int) -> dict:
+    """Both conversion endpoints of a run, each a day, None (not reached) or NOT_RECORDED."""
+    if BASE in ms:                                                  # current runs
+        return {WHOLE: ms.get(WHOLE), BASE: ms.get(BASE)}
+    if dim == 2:                                                    # whole meaning throughout
+        return {WHOLE: ms.get(WHOLE), BASE: NOT_RECORDED}
+    rule = LEGACY_CONVERSION.get(name)
+    if rule == "whole":
+        return {WHOLE: ms.get(WHOLE), BASE: NOT_RECORDED}
+    if rule == "base and walls":
+        return {WHOLE: NOT_RECORDED, BASE: ms.get(WHOLE)}
+    return {WHOLE: NOT_RECORDED, BASE: NOT_RECORDED}               # unknown 3D rule
 
 
 def runs() -> dict:
@@ -90,7 +119,7 @@ def measure(d: Path, dim: int) -> dict:
     ms = json.loads((d / "milestones.json").read_text())
     slots, stroma = CRYPT_SLOTS[dim], STROMA_SITES[dim]
     out = dict(seed=d.name.split("_seed")[1].split("_")[0], end=float(a["t"][-1] / 24),
-               **{m: ms.get(m) for m, _ in MILESTONES},
+               **{**{m: ms.get(m) for m, _ in MILESTONES}, **conversion(d.name, ms, dim)},
                adenoma_scaled=first_sustained(a, "free_lumen", 30 * slots / 92),
                carcinoma_scaled=first_sustained(a, "free_stroma", 10 * slots / 92))
     for day in sorted(set(EARLY_DAYS) | {30, int(DAY)}):
@@ -118,8 +147,13 @@ def spread(v, digits=0) -> str:
 
 
 def milestone(v, n) -> str:
-    hit = [x for x in v if x is not None]
-    return f"{spread(hit, 1)} ({len(hit)}/{n})" if hit else f"– (0/{n})"
+    recorded = [x for x in v if x != NOT_RECORDED]
+    if not recorded:
+        return NOT_RECORDED
+    hit = [x for x in recorded if x is not None]
+    note = "" if len(recorded) == n else f", {n - len(recorded)} n.r."
+    return (f"{spread(hit, 1)} ({len(hit)}/{len(recorded)}{note})" if hit
+            else f"– (0/{len(recorded)}{note})")
 
 
 def table(g: str, groups: dict) -> dict:
