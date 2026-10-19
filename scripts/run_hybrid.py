@@ -205,21 +205,32 @@ def fitgrowth(args) -> None:
         r = {k: float(np.mean([x[k] for x in reads])) for k in reads[0]}
         loss = sum(((r[f"advanced_{a}"] - t) / (0.3 * t + 0.005)) ** 2 for a, t in DATA_ADV.items())
         loss += sum(((r[f"any_{a}"] - t) / (0.3 * t + 0.005)) ** 2 for a, t in DATA_ANY.items())
-        prevalence_loss = loss
-        if args.with_size:
-            loss += sum(((r[f"size_{k}"] - t) / sd) ** 2 for k, (t, sd) in DATA_SIZE.items())
-            loss += ((r["grew"] - DATA_GROWTH[0]) / DATA_GROWTH[1]) ** 2
-        res.append(dict(loss=float(loss), prevalence_loss=float(prevalence_loss), factor=factor,
+        in_band = GROWTH_BAND[0] <= r["grew"] <= GROWTH_BAND[1]
+        res.append(dict(loss=float(loss), growth_in_band=bool(in_band), factor=factor,
                         sigma=sigma, saturation=sat, multiplier=mult, arrest=arrest, **r))
     res.sort(key=lambda r: r["loss"])
     ages0, per_colon = initiation_ages()
+    # settings that fit prevalence within sampling noise (loss within 3 of the minimum),
+    # and among them those consistent with the growth band
+    near = [r for r in res if r["loss"] <= res[0]["loss"] + 3.0]
+    ok = [r for r in near if r["growth_in_band"]]
+    span = lambda rows, k: (min(r[k] for r in rows), max(r[k] for r in rows)) if rows else None  # noqa: E731
+    best = ok[0] if ok else res[0]
     (OUT / args.out).write_text(json.dumps(dict(
-        best=res[0], top=res[:10], grid=grid, with_size=args.with_size,
-        initiations_per_colon=per_colon,
+        best=best, best_prevalence_only=res[0], near_optimal=len(near),
+        near_optimal_in_growth_band=len(ok),
+        spans_in_band={k: span(ok, k) for k in ("factor", "sigma", "saturation", "multiplier", "arrest")},
+        spans_near={k: span(near, k) for k in ("factor", "sigma", "saturation", "multiplier", "arrest")},
+        top=res[:10], top_in_band=ok[:10], grid=grid, initiations_per_colon=per_colon,
         initiations=len(ages0), targets=dict(advanced=DATA_ADV, any=DATA_ANY)), indent=1))
     print(f"{len(ages0)} pooled initiations, {per_colon:.1f} per colon by 80")
-    for r in res[:8]:
-        print(f"{r['loss']:6.2f} ({r['prevalence_loss']:5.2f})  factor {r['factor']:3g} sigma "
+    print(f"{len(near)} settings fit prevalence within noise (loss <= {res[0]['loss'] + 3:.1f}); "
+          f"{len(ok)} of them have 6-9 mm growth in the band {GROWTH_BAND}")
+    for k in ("factor", "sigma", "saturation", "multiplier", "arrest"):
+        print(f"  {k:11s} near-optimal {span(near, k)}   and in growth band {span(ok, k)}")
+    print("best in band:" if ok else "best (none in band):")
+    for r in (ok or res)[:8]:
+        print(f"{r['loss']:6.2f} {'band' if r['growth_in_band'] else '    '}  factor {r['factor']:3g} sigma "
               f"{r['sigma']:.1f} K {r['saturation']:5g} initiation x{r['multiplier']:g} arrest "
               f"{r['arrest']:g}/y | advanced "
               + " ".join(f"{r[f'advanced_{a}']:.3f}" for a in DATA_ADV) + " | any "
@@ -227,15 +238,17 @@ def fitgrowth(args) -> None:
               + " ".join(f"{r[f'size_{k}']:.2f}" for k in SIZE_CLASSES)
               + f" | 6-9 mm grew {r['grew']:.2f} shrank {r['shrank']:.2f}")
     print("targets: advanced " + " ".join(f"{v:.3f}" for v in DATA_ADV.values())
-          + " | any " + " ".join(f"{v:.2f}" for v in DATA_ANY.values()) + " | size mix "
-          + " ".join(f"{t:.2f}" for t, _ in DATA_SIZE.values()) + f" | grew {DATA_GROWTH[0]:.2f}"
-          + " (shrank: 0.28 of all 6-9 mm polyps, not targeted)")
+          + " | any " + " ".join(f"{v:.2f}" for v in DATA_ANY.values())
+          + f" | growth band {GROWTH_BAND} (filter) | size mix reported only")
 
 
 def lesions_cmd(args) -> None:
     """Many colons' worth of lesions, each grown crypt by crypt from one APC-null crypt."""
     from tumorsim.niche_model import LesionPopulation
-    fit = growth_fit()
+    fit = dict(growth_fit())
+    for k in ("factor", "sigma", "saturation", "multiplier", "arrest"):
+        if getattr(args, k) is not None:
+            fit[k] = getattr(args, k)
     rng = np.random.default_rng(args.seed)
     start, colon_of = draw_lesions(args.colons, fit["multiplier"], rng)
     per_colon = len(start) / args.colons
@@ -276,7 +289,7 @@ def lesions_cmd(args) -> None:
         if per_lesion[lesion] <= 10:                  # a few crypts from every lesion
             adv.append(dict(lesion=lesion, niche=[int(x) for x in les.geno[i]],
                             genotypes=[describe(x) for x in les.geno[i]]))
-    out = OUT / "lesions" / "lesions.json"
+    out = OUT / "lesions" / (f"{args.tag}.json" if args.tag else "lesions.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(dict(colons=args.colons, lesions_per_colon=per_colon,
                                    growth=fit, by_age=rows, size_and_growth=checks,
@@ -318,20 +331,24 @@ def advanced(args) -> None:
 # 2011, 180,904 screening colonoscopies); any adenoma 40s ≈ 12 %, 50s ≈ 18 %.
 DATA_ADV = {45: 0.02, 55: 0.045, 65: 0.078, 75: 0.095}
 DATA_ANY = {45: 0.12, 55: 0.18}
-# Size mix of detected adenomas (≥ 2 mm) at screening age: Tsai & Strum 2011 (4,967
-# screening colonoscopies, 1,361 polyps: 75 % ≤ 5 mm, 18 % 6–9 mm, 7 % ≥ 10 mm); a review
-# gives ≈ 80 % of adenomas < 5 mm. (target, tolerance)
+# Size mix of detected adenomas at screening age: reported, NOT fitted. The available
+# figures (Tsai & Strum 2011: 75 / 18 / 7 % of 1,361 polyps ≤ 5, 6–9, ≥ 10 mm) include
+# non-adenomatous polyps and count per patient, unlike the model's every-adenoma count; no
+# adenoma-only distribution with a matching sampling rule was found.
 SCREEN_AGE = 57
 SIZE_CLASSES = {"le5mm": (ADENOMA, crypts(5)), "6to9mm": (crypts(5), ADVANCED),
                 "ge10mm": (ADVANCED, np.inf)}
-DATA_SIZE = {"le5mm": (0.77, 0.06), "6to9mm": (0.17, 0.05), "ge10mm": (0.06, 0.03)}
-# Growth of 6–9 mm adenomas on repeat CT colonography: Pickhardt et al. 2013 (Lancet
-# Oncol), mean age 57, mean interval 2.3 years; progression = volume +20 % per year or
-# more. Proven adenomas: 52 of 107 progressed (31/84 non-advanced, 21/23 advanced).
+# Growth of 6–9 mm adenomas on repeat CT colonography (Pickhardt et al. 2013, Lancet
+# Oncol; mean age 57, mean interval 2.3 years; progression = volume +20 % per year or
+# more): a consistency band, NOT a target. 52 of the 107 proven adenomas grew, but removal
+# was prompted by growth, so proven adenomas are enriched for growers; 174 of 306 polyps
+# had no histology. Of the 68 growers among all 306, 52 were proven adenomas and at most
+# 15 lie among the 198 lesions without adenoma histology. If 40–60 % of 6–9 mm polyps are
+# adenomas (≈ 120–185), the growth fraction among all such adenomas is ≈ 0.28–0.54.
 # Volume scales as crypts^(3/2), so +20 %/yr over 2.3 y is crypts × 1.2^(2·2.3/3) ≈ 1.32.
 FOLLOW_UP_Y = 2.3
 GROW_RATIO, SHRINK_RATIO = 1.2 ** (2 * FOLLOW_UP_Y / 3), 0.8 ** (2 * FOLLOW_UP_Y / 3)
-DATA_GROWTH = (0.45, 0.12)
+GROWTH_BAND = (0.28, 0.54)
 
 
 def agecurve(args) -> None:
@@ -341,14 +358,17 @@ def agecurve(args) -> None:
     from tumorsim.niche_model import lesion_sizes
 
     ages = np.arange(40, 81, 2.5)
-    fit = growth_fit()
+    fitfile = json.loads((OUT / "growth_fit.json").read_text())
+    band = fitfile.get("top_in_band") or [fitfile["best"]]
     fits = {"one growth rate (20×)": (NicheModelParams(apc_fission_factor=20.0, apc_fission_sigma=0.0,
                                                         lesion_saturation_crypts=float("inf"),
-                                                        lesion_arrest_per_year=0.0), 1.0),
-            "fitted: growth, arrest, initiation": (NicheModelParams(
-                apc_fission_factor=fit["factor"], apc_fission_sigma=fit["sigma"],
-                lesion_saturation_crypts=fit["saturation"],
-                lesion_arrest_per_year=fit.get("arrest", 0.0)), fit["multiplier"])}
+                                                        lesion_arrest_per_year=0.0), 1.0)}
+    for letter, f in zip("ABC", band[:3]):
+        fits[f"fit {letter}: factor {f['factor']:g}, initiation ×{f['multiplier']:g}, "
+             f"arrest {f['arrest']:g}/y"] = (NicheModelParams(
+                apc_fission_factor=f["factor"], apc_fission_sigma=f["sigma"],
+                lesion_saturation_crypts=f["saturation"],
+                lesion_arrest_per_year=f["arrest"]), f["multiplier"])
     curves = {}
     for name, (p, mult) in fits.items():
         any_c, adv_c = [], []
@@ -361,20 +381,21 @@ def agecurve(args) -> None:
             any_c.append([prev(s >= ADENOMA) for s in S])
             adv_c.append([prev(s >= ADVANCED) for s in S])
         curves[name] = (np.mean(any_c, 0), np.mean(adv_c, 0))
-    full = json.loads((OUT / "lesions" / "lesions.json").read_text())["by_age"] \
-        if (OUT / "lesions" / "lesions.json").exists() else []
+    full = {letter: json.loads((OUT / "lesions" / f"fit_{letter}.json").read_text())["by_age"]
+            for letter in "ABC" if (OUT / "lesions" / f"fit_{letter}.json").exists()}
 
     ink, muted, grid = "#0b0b0b", "#52514e", "#e4e3df"
-    colours = {"one growth rate (20×)": "#eb6834", "fitted: growth, arrest, initiation": "#2a78d6"}
+    blues = iter(("#2a78d6", "#0d3a73", "#7fb1ec"))
+    colours = {name: ("#eb6834" if name.startswith("one") else next(blues)) for name in fits}
     fig, axes = plt.subplots(1, 2, figsize=(11, 4), constrained_layout=True)
     for ax, k, data, title in ((axes[0], 0, DATA_ANY, f"Any adenoma (≥ 2 mm, ≈ {ADENOMA} crypts)"),
                                 (axes[1], 1, DATA_ADV, f"Advanced adenoma (≥ 1 cm, ≈ {ADVANCED:,} crypts)")):
         for name, c in curves.items():
             ax.plot(ages, 100 * c[k], color=colours[name], lw=2, label=f"model, {name}")
-        if full:
-            key = "adenoma" if k == 0 else "advanced"
-            ax.plot([r["age"] for r in full], [100 * r[key] for r in full], "s", color="#2a78d6",
-                    mfc="white", ms=6, label="full lesion simulation (fitted)")
+        key = "adenoma" if k == 0 else "advanced"
+        for (letter, rows), name in zip(full.items(), [n for n in fits if n.startswith("fit")]):
+            ax.plot([r["age"] for r in rows], [100 * r[key] for r in rows], "s", color=colours[name],
+                    mfc="white", ms=5, label=f"full simulation, fit {letter}")
         ax.plot(list(data), [100 * v for v in data.values()], "o", color=ink, ms=7,
                 label="screening colonoscopy")
         ax.set_title(title, fontsize=10, color=ink, loc="left")
@@ -470,6 +491,9 @@ def main() -> None:
     le.add_argument("--colons", type=int, default=100)
     le.add_argument("--apc-fission", type=float, default=6.0)
     le.add_argument("--seed", type=int, default=0)
+    for k in ("factor", "sigma", "saturation", "multiplier", "arrest"):
+        le.add_argument(f"--{k}", type=float, default=None, help="override the fitted value")
+    le.add_argument("--tag", default="", help="write outputs/hybrid/lesions/<tag>.json")
     ad = sub.add_parser("advanced")
     ad.add_argument("--index", type=int, required=True)
     ad.add_argument("--days", type=int, default=90)
@@ -479,8 +503,7 @@ def main() -> None:
     fg = sub.add_parser("fitgrowth")
     fg.add_argument("--colons", type=int, default=300)
     fg.add_argument("--grid", default="", help='JSON, e.g. {"factor": [2, 3], "sigma": [1.4], ...}')
-    fg.add_argument("--with-size", action="store_true",
-                    help="also fit the size mix and the growth of 6–9 mm adenomas")
+    fg.add_argument("--with-size", action="store_true", help=argparse.SUPPRESS)  # retired
     fg.add_argument("--out", default="growth_fit.json")
     args = ap.parse_args()
     {"colon": colon, "spatial": spatial, "lesions": lesions_cmd, "advanced": advanced,

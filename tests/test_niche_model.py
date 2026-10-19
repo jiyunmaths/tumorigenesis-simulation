@@ -147,3 +147,27 @@ def test_arrested_lesions_stop_growing():
     arrested = lesion_sizes(np.zeros(500), (20.0,), stop, seed=10)[0]
     # growing: e^(0.58·20) ≈ 10^5 crypts; arrested after ~1 year: ≈ e^0.58 ≈ 2 and drifting
     assert np.median(free) > 1e4 and np.median(arrested[arrested > 0]) < 20
+
+
+def test_arrest_is_neutral_drift_in_every_model():
+    """An arrested lesion's crypts divide at the normal rate, without saturation, in the
+    fast, lesion and colon models alike (they once disagreed: births f vs f/(1 + n/K))."""
+    from tumorsim.niche_model import lesion_boost
+    b = lesion_boost(np.array([30.0, 30.0]), 1.0, np.array([30_000, 30_000]),
+                     np.array([False, True]), 30_000.0)
+    assert b[0] == pytest.approx(15.0) and b[1] == 1.0
+
+
+def test_fast_and_lesion_models_agree_with_arrest():
+    from tumorsim.niche_model import LesionPopulation, lesion_sizes
+    p = NicheModelParams(fission_per_year=0.02, apc_fission_factor=20.0, apc_fission_sigma=0.3,
+                         lesion_saturation_crypts=3000.0, lesion_arrest_per_year=0.1)
+    les = LesionPopulation(np.zeros(1000), p, seed=11)
+    les.run(25.0)
+    full = les.sizes()
+    fast = lesion_sizes(np.zeros(1000), (25.0,), p, seed=12)[0]
+    # sizes span 1 to 10^4 crypts: compare the upper quantiles of log size
+    q = lambda x: np.quantile(np.log1p(x), [0.5, 0.75, 0.9])          # noqa: E731
+    np.testing.assert_allclose(q(fast), q(full), atol=0.4)
+    assert np.mean(fast >= 100) == pytest.approx(np.mean(full >= 100), abs=0.05)
+    assert les.arrested.mean() > 0.85                         # most lesions arrested by 25 y
