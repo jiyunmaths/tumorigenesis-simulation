@@ -146,9 +146,34 @@ not fits; the 0.08 % they give sits below Lee-Six's 1 % as it must, since most d
 they found in normal crypts are in genes the model does not have.
 
 **Still open.** The APC-null count per colon (tens) has no direct data to check against
-yet; it should be compared with dysplastic aberrant-crypt-focus and adenoma counts. The
-hand-off itself is implemented and tested, but no full hybrid run (decades of niche model,
-then the agent model for the spatial phase) has been made yet.
+yet; it should be compared with dysplastic aberrant-crypt-focus and adenoma counts.
+
+## A full hybrid run (`scripts/run_hybrid.py`)
+
+One colon, 10⁷ crypts, followed from birth to age 60 in the niche model at human rates;
+every crypt whose niche was then APC-null was handed to the human 2D agent model (as the
+middle of three crypts, same mutation rates) and followed for 90 days.
+
+**Colon at 60.** 0.105 % of crypts carry a fixed hit in a driver gene, and 5,413 have one
+APC allele hit in every stem cell. **28 crypts are APC-null**, having become so between
+ages 10 and 60 (median 47). All 28 carry APC loss alone; one also has an MLH1 first hit in
+5 of its 7 stem cells. None carries KRAS.
+
+**Spatial phase.** In all 28, the APC-null stem cells convert the whole crypt within about
+5 days (base and walls 5.1 days, whole epithelium 5.3, median). The crypt stays a
+monolayer: misoriented divisions put about 22 cells a day off the layer, where they die by
+anoikis (about 2,000 per crypt over 90 days, never more than 5 off the layer at once), and
+T and NK cells kill about 230 cells per crypt. No crypt reaches the adenoma milestone, and
+no new mutation arises in 90 days at human rates. These are stable dysplastic crypts,
+like aberrant crypt foci, which is what APC loss alone should give.
+
+**What this shows is missing.** Progression needs a second driver, and at human rates a
+7-cell APC-null niche practically never gets one: KRAS activation arrives at about
+6 × 10⁻⁷ per crypt per year. In the colon, adenomas grow first, mainly by crypt fission,
+which is raised at least tenfold in adenomas (Baker et al. 2014), and the larger lesion
+then collects further hits. The niche model raises fission only for KRAS niches, and the
+agent model has no crypt fission. Both need APC-driven fission, i.e. lesion growth over
+years, before the hybrid can produce adenomas and carcinomas at human rates.
 
 ## Proposed order
 
@@ -156,6 +181,7 @@ then the agent model for the spatial phase) has been made yet.
 2. ~~Proliferation profile (targets 2–5)~~ done in 2D.
 3. ~~Mutant niche advantage (target 9)~~ emerges in 2D for APC and KRAS.
 4. ~~Geometry scaled to human crypts (target 1)~~ done in 2D; the 3D patch is next.
-5. ~~The hybrid time-scale model (targets 8, 10–12)~~ niche model built and checked;
-   crypt fission in it, not yet in the agent model. Next: a full hybrid run, and the 3D
-   patch at human size.
+5. ~~The hybrid time-scale model (targets 8, 10–12)~~ niche model built and checked; a
+   full hybrid run gives 28 stable APC-null crypts per colon at 60 and no adenomas.
+   Next: APC-driven crypt fission (lesion growth over years) in the niche model, then
+   crypt fission in the agent model, and the 3D patch at human size.
