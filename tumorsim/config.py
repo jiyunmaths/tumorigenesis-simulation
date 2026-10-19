@@ -19,6 +19,10 @@ class GeometryParams:
     vessel_spacing: int = 8      # rows between pericryptal capillaries
     wnt_source_radius: int = 2   # stroma sites within this distance of the base secrete Wnt
     bmp_source_rows: int = 12    # intercrypt stroma rows below the surface that secrete BMP
+    # EGF-family ligands come from the lower crypt (deep secretory cells, pericryptal
+    # fibroblasts): only stroma more than this many rows below the surface secretes EGF.
+    # 0: all stroma (the original rule).
+    egf_source_skip_rows: int = 0
     # 2D stem-cell niche: the base plus this many slots up each wall (0: the base only, the
     # original rule; 2 gives the 7 functional stem cells of human colon, Nicholson 2018)
     niche_height: int = 0

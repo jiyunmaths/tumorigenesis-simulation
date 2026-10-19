@@ -361,3 +361,10 @@ def test_run_records_code_state_from_its_start(tmp_path, monkeypatch, capsys):
     assert len(code["source_sha256"]) == 64 and code["captured"] < meta["written"]
     assert meta["code_changed_during_run"] is False
     assert code == {**code, "source_sha256": run_evolution.code_state()["source_sha256"]}
+
+
+def test_wild_type_modifiers_are_independent_arrays():
+    mod = ic.Modifiers.wild_type(3)
+    mod.tp53[:] = 0.0
+    assert mod.apc.tolist() == [1, 1, 1] and mod.smad4.tolist() == [1, 1, 1]
+    assert mod.rb1.tolist() == [1, 1, 1]

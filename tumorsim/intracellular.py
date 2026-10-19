@@ -48,8 +48,10 @@ class Modifiers:
 
     @classmethod
     def wild_type(cls, n: int) -> "Modifiers":
-        one, zero = np.ones(n), np.zeros(n)
-        return cls(apc=one, kras_active=zero, tp53=one, smad4=one, rb1=one)
+        # one array per gene: callers set single genes in place (e.g. mod.tp53[:] = 0),
+        # which must not change the others
+        return cls(apc=np.ones(n), kras_active=np.zeros(n), tp53=np.ones(n),
+                   smad4=np.ones(n), rb1=np.ones(n))
 
 
 def hill(x: np.ndarray, k: float, n: int) -> np.ndarray:

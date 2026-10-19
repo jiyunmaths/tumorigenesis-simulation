@@ -109,7 +109,7 @@ class Tissue(_Grid):
         self._place_vessels()
         self.wnt_source = self._wnt_sources()
         self.bmp_source = self._bmp_sources()
-        self.egf_source = self.types == STROMA
+        self.egf_source = self._egf_sources()
 
     def _build_crypt(self, k: int) -> Crypt:
         p, ys, yb = self.p, self.surface_row, self.base_row
@@ -156,6 +156,11 @@ class Tissue(_Grid):
         rows = np.zeros(self.shape, dtype=bool)
         rows[self.surface_row + 1 : self.surface_row + 1 + self.p.bmp_source_rows, :] = True
         return rows & (self.types == STROMA)
+
+    def _egf_sources(self) -> np.ndarray:
+        deep = np.zeros(self.shape, dtype=bool)
+        deep[self.surface_row + 1 + self.p.egf_source_skip_rows:] = True
+        return deep & (self.types == STROMA)
 
 
 # ---------------------------------------------------------------- 3D
