@@ -20,6 +20,9 @@ class Recorder:
     def __init__(self, sim: "Simulation"):
         self.sim = sim
         self._streak_start: dict[str, float] = {}
+        # extra endpoints, kept out of sim.milestones so the milestone record (and the 2D
+        # regression fingerprint built from it) is unchanged
+        self.endpoints: dict[str, float] = {}
         sp = sim.cfg.simulation
         self.record_interval, self.snapshot_interval = sp.record_interval_h, sp.snapshot_interval_h
         self._next_record, self._next_snapshot = 0.0, 0.0
@@ -122,17 +125,22 @@ class Recorder:
         kras = 1 << genotype.GENE_INDEX["KRAS"]
         apc_null = (keys & apc) > 0
 
-        def crypt_converted() -> bool:
+        def crypt_converted(base_and_walls: bool = False) -> bool:
+            """Some crypt's whole epithelium (chain or sheet, surface included) is
+            APC-null; or, with `base_and_walls`, its slots below the surface row are."""
             for k, chain in enumerate(sim.chains):
-                if sim.tissue.ndim == 3:
-                    # the tube (base and walls) only: surface slots where four crypts'
-                    # ridges meet are fed by one neighbour and can hold an old cell for
-                    # weeks, which would make conversion hinge on a single corner cell
+                if base_and_walls:
                     chain = chain[sim.tissue.crypts[k].slots[:, 0] > sim.tissue.surface_row]
                 cells = chain[chain >= 0]
                 if len(cells) and not genotype.tsg_function(pop.alleles[cells], "APC").any():
                     return True
             return False
+
+        # Same criterion in 2D and 3D. The whole-epithelium milestone can lag in 3D, where
+        # surface corners (four ridges meeting) are fed by one neighbour and keep old cells.
+        name = "APC-null crypt base and walls"
+        if name not in self.endpoints and crypt_converted(base_and_walls=True):
+            self.endpoints[name] = sim.t
 
         reached = {
             "APC-null cell": lambda: apc_null.any(),

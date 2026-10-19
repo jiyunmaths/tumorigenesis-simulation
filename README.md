@@ -429,71 +429,97 @@ differential survival and division.
 | Median day, progressing runs only | 54.1 d (n = 3) | 70.9 d (n = 5) |
 
 Runs without carcinoma are censored at day 120. The last row drops the two immune-on runs
-that never progressed, which makes immunity look as if it *speeds* progression. It is shown
-only to make that bias visible. The censoring-aware summaries point the other way.
+that never progressed, which biases it towards earlier progression with immunity; it is
+shown only to make that bias visible. The two censoring-aware summaries **disagree**: the
+Kaplan–Meier median is still earlier with immunity (66.3 vs 70.9 days), while the restricted
+mean carcinoma-free time is longer (82.2 vs 62.0 days), because two immune-on runs never
+progressed. Five runs per arm do not establish a timing effect in either direction.
 
-Formal comparisons (exact, two-sided, 5 runs per arm; from `analyse_immune`):
+**Matched comparisons.** The two arms are not independent samples: runs with the same seed
+start from the same tissue and share their random history until the arms first draw
+differently. Same-seed runs are therefore treated as matched pairs, assuming only that
+different seeds are independent, and compared with exact paired tests (`analyse_immune`).
+With 5 pairs the smallest attainable two-sided p is 2/32 = 0.0625.
 
-- **Tumour size:** smaller with immunity in every seed label, so the direction is
-  consistent. The magnitude is not: the ratio of medians is 8.6×, but per-seed-label ratios
-  range from 1.4× to 16.4× (Mann–Whitney p = 0.032). Seed labels do not pair runs across
-  arms, so the ratios show spread, not matched effects.
-- **Carcinoma incidence:** 3/5 vs 5/5, Fisher exact p = 0.44. Not established.
-- **Carcinoma-free time:** +20 d restricted mean with immunity, permutation p = 0.29. Not
+- **Tumour size:** smaller with immunity in all 5 pairs, so the direction is consistent.
+  The magnitude is not: within-pair ratios range from 1.4× to 16.4× (median 9.2×; ratio of
+  arm medians 8.6×). Wilcoxon signed-rank p = 0.0625, the smallest value five pairs allow.
+- **Carcinoma incidence:** 3/5 vs 5/5, two discordant pairs, exact McNemar p = 0.50. Not
   established.
+- **Carcinoma-free time:** +20 d restricted mean with immunity, paired permutation
+  p = 0.19. Not established.
 
-With five runs per arm only large differences can reach significance, so these
-non-significant results are not evidence of no effect.
+These are descriptions of how consistent the matched differences are, not tests that
+could have reached significance; a non-significant result is not evidence of no effect.
 
-### 7. The driver controls in 3D: same steps, weaker immune control
+### 7. The driver controls in 3D: the same steps; immune effects comparable only early
 
 The seeded controls of §2 were repeated in the 3D patch (centre crypt, no new driver
-mutations, angiogenesis and immunity on, 40 days), with 3 seeds in each geometry. The 2D
-section has 92 epithelial slots per crypt and 3,152 stroma sites, against 624 and 56,925 in
-3D. So sizes are given per crypt-epithelium slot, and the adenoma and carcinoma thresholds
-(30 and 10 cells, held for 48 h) are also scaled by crypt size (×6.8). Values are median
-[min–max] over 3 seeds; seed labels do not pair runs across geometries.
+mutations, angiogenesis on, 40 days), 3 seeds per arm in each geometry. The four-driver
+control was also run with immunity off (2D 40 days, 3D 25 days). The 2D section has 92
+epithelial slots per crypt and 3,152 stroma sites, against 624 and 56,925 in 3D. Sizes are
+therefore given per crypt-epithelium slot, and the adenoma and carcinoma thresholds (30
+and 10 cells, held for 48 h) are also scaled by crypt size (×6.8). Values are median
+[min–max] over 3 seeds; across geometries the tissues differ, so nothing is paired, and
+with 3 seeds the comparisons are descriptive (`scripts/compare_dims.py`).
 
-| Day 40 unless stated | 2D section | 3D patch |
+| Immunity on, day 40 unless stated | 2D section | 3D patch |
 |---|---|---|
-| **APC⁻/⁻** tumour | none, 3/3 | none, 3/3 |
-| Crypt fully APC⁻/⁻ (day) | 6.4 [5.3–7.1] | 19.2 [17.0–19.4] |
-| **APC⁻/⁻ + KRAS\*** adenoma, scaled threshold (day) | 6.2 [5.2–6.9] | 8.8 [8.8–10.0] |
+| **APC⁻/⁻:** tumour | none, 3/3 | none, 3/3 |
+| Base and walls APC⁻/⁻ (day) | 6.2 [5.2–6.5] | 19.2 [17.0–19.4] |
+| Whole epithelium, surface included, APC⁻/⁻ (day) | 6.4 [5.3–7.1] | not reached, 0/3 |
+| **APC⁻/⁻ + KRAS\*:** adenoma, scaled threshold (day) | 6.2 [5.2–6.9] | 8.8 [8.8–10.0] |
 | Cells in the crypt lumen per crypt slot | 0.73 [0.70–0.73] | 0.49 [0.48–0.53] |
 | Invasion | none, 3/3 | none, 3/3 |
 | **Four drivers:** carcinoma, scaled threshold (day) | 3.6 [3.1–3.7] | 4.2 [4.0–4.4] |
 | Angiogenesis (day) | 20.4 [20.4–22.9] | 21.0 [19.8–21.2] |
-| Stroma occupied by tumour | 30 % [28–34] | **80 % [80–80]**, half full by day 21 |
-| Immune kills / tumour births | 59 % | 38 % |
-| Immune cells per 100 tumour cells, day 30 | 38 [37–47] | 9 [8.5–8.7] |
+| Immune cells per 100 tumour cells, day 20 | 15.5 [14.4–15.7] | 6.3 [6.2–6.4] |
 
 ![2D vs 3D driver controls](docs/figures/results_3d_vs_2d.png)
 ![Four-driver tumour in 3D, day 10](docs/figures/example_3d_four_driver_day10.png)
 
 **The progression steps carry over.** APC loss alone converts the crypt but forms no tumour,
 APC + KRAS fills the crypt lumen without invading, and only the four-driver genotype invades,
-in every 3D seed as in 2D. Timings at size-scaled thresholds are similar, slightly later in
+in every 3D seed as in 2D. Timings at size-scaled thresholds are similar, somewhat later in
 3D. The unscaled thresholds would have suggested the opposite (3D adenoma at day 4.1, 2D at
-6.2), only because 30 cells are a smaller share of a 3D crypt. Crypt conversion takes two to
-three times as long in 3D, consistent with the slower clonal drift above.
+6.2), only because 30 cells are a smaller share of a 3D crypt.
 
-**Immune control does not carry over.** Until about day 13 the four-driver tumour fills the
-stroma at the same rate in both geometries. In 2D the immune infiltrate then reaches 15–40
-cells per 100 tumour cells, and the stromal tumour stops growing and shrinks a little
-(about 18 % of the stroma at day 15, 11–17 % at day 30) before growing again.
-In 3D the infiltrate never exceeds about 10 per 100, and the tumour grows until it fills
-80 % of the stroma, where the box stops it. The immune cap is not what limits this: with
-the cap scaled to the patch (5,400 cells), it binds only from about day 30. With the cap
-left at its 2D value (400 cells), kills drop from 150,000 to 16,000, yet the final tumour
-is only 3 % larger: with the scaled cap, the extra killing is absorbed as extra turnover. A likely cause
-is that recruitment, which depends on perfused vessel sites near chemokine, falls behind
-a tumour that occupies a volume rather than a sheet. That has not been tested, and these
-immune parameters were never calibrated in either geometry, so the 2D stall should not be
-read as a robust prediction either.
+**Crypt conversion is slower in 3D, by the same criterion.** Both conversion endpoints are
+defined identically in the two geometries. With the base and walls as the endpoint,
+conversion takes two to three times as long in 3D, consistent with the slower clonal drift
+of the larger niche (Methods, 3D patch). With the whole epithelium, surface included, 3D APC⁻/⁻
+crypts do not convert at all by day 40: a few surface corner slots keep their original
+cells. That difference is mostly about the corners, so the base-and-walls endpoint is the
+one to compare.
 
-The final 3D sizes are set by the box, not by biology: from day 21 the tumour is pressing
-on the domain's limits, so day-40 counts compare box sizes. The figures above use per-slot
-and occupancy measures for that reason.
+**Immune effect on the four-driver tumour, within each geometry** (same-seed on/off pairs,
+tumour cells with immunity on ÷ off):
+
+| | Day 15 | Day 20 | Day 25 |
+|---|---|---|---|
+| 2D | 0.84, 0.88, 0.95 | 0.88, 0.90, 0.90 | **0.66, 0.52, 0.71** |
+| 3D | 0.90, 0.87, 0.90 | 0.92, 0.89, 0.91 | 0.93, 0.92, 0.93 |
+| 3D stroma occupancy, immunity off | 26 % | 51 % | **76 %** |
+
+Up to day 20, immunity shrinks the tumour by about 10 % in both geometries. After that the
+2D effect grows: without immunity the 2D stromal tumour keeps growing (22 → 24 → 29 % of the
+stroma at days 15, 20, 25), while with immunity it stops and shrinks (18 → 20 → 17 %), so
+the 2D plateau is an immune effect. With immunity on, the 3D runs lack that plateau, and
+their infiltrate stays lower (6 vs 16 immune cells per 100 tumour cells at day 20). But
+these 3D runs cannot show whether the plateau is absent in 3D. By day 25 the immune-off 3D
+tumour already fills 76 % of the stroma, against a maximum of about 80 %, so the box
+compresses any on/off difference. Geometry, tissue capacity, epithelial organisation and
+vascular layout also all change together between the two domains. The supported
+statement is narrower: **with immunity on, these 3D runs lack the transient growth plateau
+seen in 2D, and they saturate before a later immune effect could be measured.** Testing
+the difference needs a larger 3D domain, or a slower-growing tumour, compared before
+saturation.
+
+Two further observations are descriptive only. The non-invasive APC + KRAS adenoma also
+draws far fewer immune cells per tumour cell in 3D (1.5 vs 12.7 at day 15). And keeping the
+immune cap at its 2D value (400 cells) cuts immune kills from about 150,000 to 16,000 by
+day 40, yet changes final size by only 3 %, because the box is already full. None of the
+immune parameters were calibrated in either geometry.
 
 **Observations so far**
 1. **Each step needs its own hit, and the steps compose.** APC loss alone gives a
@@ -516,10 +542,10 @@ and occupancy measures for that reason.
    needs controlled comparisons that have not been run.
 4. **The immunoediting question is still open.** The frequency comparisons do not isolate
    selection from mutation supply and demographic differences between arms, and MHC-I loss
-   is near fixation by day 120 even without immunity (§6). Immunity does make tumours
-   smaller in every seed label (ratio of medians 8.6×, per-seed-label 1.4–16.4×,
-   Mann–Whitney p = 0.03). The differences in carcinoma incidence (3/5 vs 5/5, p = 0.44)
-   and carcinoma-free time (p = 0.29) are not established. A lower mutation rate, or
+   is near fixation by day 120 even without immunity (§6). Tumours are smaller with
+   immunity in all 5 seed-matched pairs (within-pair ratio 1.4–16.4×; paired p = 0.0625,
+   the minimum for 5 pairs). Differences in carcinoma incidence (3/5 vs 5/5) and timing
+   (the Kaplan–Meier median and restricted mean disagree) are not established. A lower mutation rate, or
    competition between pre-existing clones with further mutation switched off, could
    address selection.
 5. **Germline hits shift the route.** FAP converts crypts to APC⁻/⁻ in every run (median
@@ -534,16 +560,21 @@ and occupancy measures for that reason.
 7. **Angiogenesis matters where oxygen is limiting.** New vessels enlarge the part of the
    tumour growing into the anoxic lumen by about 75 %, and leave the stroma-invading part
    unchanged.
-8. **In 3D the progression steps hold, immune containment does not.** The same hits unlock
-   the same steps at similar size-scaled times, but the four-driver tumour outgrows the
-   immune infiltrate and fills the stroma, where in 2D it is held back for about two
-   weeks (§7).
-   Conclusions about immune control from the 2D section therefore depend on the geometry.
+8. **In 3D the progression steps hold; the immune comparison is limited by the box.** The
+   same hits unlock the same steps at similar size-scaled times. Up to day 20 immunity
+   shrinks the four-driver tumour by about 10 % in both geometries. Later, the 2D tumour
+   shows an immune-caused plateau that the immunity-on 3D runs lack, but the 3D patch
+   fills before a later immune effect could be measured there (§7).
 
 ### Limitations
 - **Geometry:** the 2D section is one crypt layer. The 3D patch holds 9 crypts and fills
-  within three weeks with an invasive tumour, so later sizes measure the box. Neither has
-  crypt fission, and the 3D surface corners turn over slowly, an artefact of the sheet rule.
+  within about three weeks with an invasive tumour, so later sizes, and immune effects
+  after about day 20, measure the box. Neither has crypt fission, and the 3D surface
+  corners turn over slowly, an artefact of the sheet rule.
+- **3D reproducibility is to round-off, not bitwise:** the 3D field solver sums in parallel,
+  so field values can differ by about 10⁻¹⁵ between thread counts. Rerunning the 3D
+  controls with a different thread count gave identical cell trajectories. 2D runs are
+  bit-exact.
 - **3D replication:** 3 seeds per arm, and the immune parameters were calibrated (loosely)
   in 2D only.
 - **Compressed time:** a raised mutation rate and few seeds, so absolute times are not

@@ -15,8 +15,12 @@ Design rules this script follows, because earlier versions got them wrong:
 * **Censoring.** Runs that never reach carcinoma are censored at the end of follow-up, not
   dropped: timing is summarised by the Kaplan–Meier median and the restricted mean
   carcinoma-free time, never by a median over progressing runs alone.
-* **Formal comparisons.** Two arms are compared with an exact test (Fisher, Mann–Whitney,
-  or a permutation test over all relabellings), not by whether separate intervals overlap.
+* **Seeds are matched, not independent.** Arms run with the same seed start from the same
+  tissue and share their random history until the arms first draw differently, so
+  same-seed runs are treated as matched pairs. Different seeds are assumed independent.
+  Comparisons use exact paired tests (Wilcoxon signed-rank, McNemar, and a within-pair
+  label swap), never independent-sample tests, and never overlapping intervals. With
+  5 pairs the smallest attainable two-sided p is 2/32 = 0.0625.
 """
 from __future__ import annotations
 
@@ -26,7 +30,7 @@ from pathlib import Path
 import itertools
 
 import numpy as np
-from scipy.stats import beta, fisher_exact, mannwhitneyu
+from scipy.stats import beta, binomtest, wilcoxon
 
 FACT, MATCHED, SENS, EDIT = (Path("outputs") / d for d in
                              ("immune_factorial", "matched", "sensitivity", "editing"))
@@ -116,15 +120,25 @@ def rmst(times, events, horizon=FOLLOW_UP):
     return area + s * (horizon - last)
 
 
-def permutation_p(a, b, stat):
-    """Exact two-sided permutation p-value of stat(a) − stat(b) over every relabelling of
-    the pooled runs (252 for 5 + 5)."""
-    pooled, n = a + b, len(a)
+def paired_permutation_p(a, b, stat):
+    """Exact two-sided p-value of stat(a) − stat(b) when a[i] and b[i] are matched: every
+    assignment of the arm labels within each pair (2^n of them) is equally likely under
+    the null, so labels are swapped within pairs, never across them."""
+    assert len(a) == len(b)
     obs = abs(stat(a) - stat(b))
-    diffs = [abs(stat([pooled[i] for i in idx]) -
-                 stat([pooled[i] for i in range(len(pooled)) if i not in idx]))
-             for idx in itertools.combinations(range(len(pooled)), n)]
+    diffs = []
+    for swap in itertools.product((False, True), repeat=len(a)):
+        x = [bi if s else ai for ai, bi, s in zip(a, b, swap)]
+        y = [ai if s else bi for ai, bi, s in zip(a, b, swap)]
+        diffs.append(abs(stat(x) - stat(y)))
     return float(np.mean([d >= obs - 1e-9 for d in diffs]))
+
+
+def mcnemar_exact_p(a: list[int], b: list[int]) -> float:
+    """Exact McNemar test for matched binary outcomes: a binomial test on discordant pairs."""
+    up = sum(1 for x, y in zip(a, b) if x and not y)
+    down = sum(1 for x, y in zip(a, b) if y and not x)
+    return 1.0 if up + down == 0 else float(binomtest(up, up + down, 0.5).pvalue)
 
 
 # ---------------------------------------------------------------- factorial
@@ -196,7 +210,8 @@ def sensitivity(day: float = 30) -> None:
     print("=" * 104)
     print("SENSITIVITY — do the escape-route conclusions survive other parameter choices?")
     print("Exploratory: two seeds per condition. Per-seed values are listed with the seed label;")
-    print("a seed label does not pair runs across conditions (their random streams diverge).")
+    print("runs with the same seed share their starting tissue and early random history, so they")
+    print("are matched across conditions, not independent. Descriptive only, no tests.")
     print("=" * 104)
     for geno in (f"{MSI}+B2M", f"{MSI}+CD274"):
         print(f"{GENOTYPES[geno]} (both effectors, n = {len(runs(FACT, f'{geno}__both__seed*'))} "
@@ -260,31 +275,36 @@ def editing() -> None:
         lo, hi = clopper_pearson(len(hit), n)
         size = [at_day(np.load(r / "timeseries.npz"), "dysplastic_cells", 120) for r in rs]
         km = km_median(t_obs, event)
-        data[arm] = dict(names=[r.name.rsplit("_", 1)[1] for r in rs], size=size,
-                         pairs=list(zip(t_obs, event)), hit=len(hit), n=n)
+        data[arm] = {r.name.rsplit("_", 1)[1]: dict(size=sz, time=(t, e))
+                     for r, sz, t, e in zip(rs, size, t_obs, event)}
         print(f"{'immunity ' + arm:<14}{spread(size):>22}{f'{len(hit)}/{n}':>12}"
               f"{f'{lo:.0%}–{hi:.0%}':>17}{(f'{km:.1f}' if km else 'not reached'):>12}"
               f"{rmst(t_obs, event):>8.1f}"
               f"{(f'{np.median(hit):.1f} (n = {len(hit)})' if hit else '–'):>27}")
     if {"on", "off"} <= set(data):
-        on, off = data["on"], data["off"]
-        print("\nComparisons, immunity on vs off (exact tests, two-sided):")
-        _, p_size = mannwhitneyu(on["size"], off["size"], alternative="two-sided", method="exact")
-        ratios = [o / x for o, x in zip(off["size"], on["size"]) if x]
-        print(f"  tumour cells at day 120: ratio of medians {np.median(off['size']) / np.median(on['size']):.1f}x; "
-              f"per seed label {min(ratios):.1f}x–{max(ratios):.1f}x "
-              f"({', '.join(f'{s} {r:.1f}x' for s, r in zip(on['names'], ratios))}); "
-              f"Mann–Whitney p = {p_size:.3f}")
-        _, p_inc = fisher_exact([[on["hit"], on["n"] - on["hit"]], [off["hit"], off["n"] - off["hit"]]])
-        print(f"  carcinoma by day {FOLLOW_UP:.0f}: {on['hit']}/{on['n']} vs {off['hit']}/{off['n']}, "
-              f"Fisher exact p = {p_inc:.2f}")
-        rm = lambda pairs: rmst(*zip(*pairs))                                   # noqa: E731
-        p_rmst = permutation_p(on["pairs"], off["pairs"], rm)
-        print(f"  restricted mean carcinoma-free time: {rm(on['pairs']):.1f} vs {rm(off['pairs']):.1f} d, "
-              f"difference {rm(on['pairs']) - rm(off['pairs']):+.1f} d, permutation p = {p_rmst:.2f}")
-        print("\nSeed labels do not pair runs across arms (their random streams diverge), so the")
-        print("per-seed ratios show spread, not matched effects. With 5 runs per arm only large")
-        print("differences can reach significance; a non-significant result is not evidence of no effect.")
+        seeds = sorted(set(data["on"]) & set(data["off"]))
+        on = [data["on"][s] for s in seeds]
+        off = [data["off"][s] for s in seeds]
+        print(f"\nPaired comparisons, immunity on vs off, matched by seed ({len(seeds)} pairs;")
+        print("exact, two-sided; assumes pairs are independent of each other):")
+        ratios = [o["size"] / x["size"] for x, o in zip(on, off)]
+        p_size = wilcoxon([np.log(r) for r in ratios], method="exact").pvalue
+        print(f"  tumour cells at day 120: smaller with immunity in {sum(r > 1 for r in ratios)}/"
+              f"{len(ratios)} pairs; within-pair ratio off/on {np.median(ratios):.1f}x median, "
+              f"{min(ratios):.1f}x–{max(ratios):.1f}x "
+              f"({', '.join(f'{s} {r:.1f}x' for s, r in zip(seeds, ratios))}); "
+              f"Wilcoxon signed-rank p = {p_size:.4f}")
+        hit_on, hit_off = [x["time"][1] for x in on], [x["time"][1] for x in off]
+        print(f"  carcinoma by day {FOLLOW_UP:.0f}: {sum(hit_on)}/{len(on)} vs {sum(hit_off)}/{len(off)}, "
+              f"exact McNemar p = {mcnemar_exact_p(hit_on, hit_off):.2f}")
+        rm = lambda runs: rmst(*zip(*[x["time"] for x in runs]))               # noqa: E731
+        p_rmst = paired_permutation_p(on, off, rm)
+        print(f"  restricted mean carcinoma-free time: {rm(on):.1f} vs {rm(off):.1f} d, "
+              f"difference {rm(on) - rm(off):+.1f} d, paired permutation p = {p_rmst:.2f}")
+        print(f"\nWith {len(seeds)} pairs the smallest attainable two-sided p is "
+              f"{2 / 2 ** len(seeds):.4f}, so none of these tests can reach 0.05; read them as")
+        print("descriptions of how consistent the matched differences are. A non-significant")
+        print("result is not evidence of no effect.")
 
 
 def main() -> None:

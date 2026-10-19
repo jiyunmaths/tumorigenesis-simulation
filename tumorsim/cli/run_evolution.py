@@ -159,7 +159,8 @@ def main() -> None:
         writer.writeheader()
         writer.writerows(sim.mutation_log)
     (out / "milestones.json").write_text(json.dumps(
-        {k: round(v / 24, 2) for k, v in sim.milestones.items()}, indent=2))
+        {k: round(v / 24, 2) for k, v in {**sim.milestones, **sim.recorder.endpoints}.items()},
+        indent=2))
     np.savez_compressed(out / "cells_final.npz", **final_cell_table(sim))
     (out / "run.json").write_text(json.dumps(provenance(sim, cfg, args, seed), indent=2))
 

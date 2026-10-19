@@ -92,22 +92,27 @@ def test_three_d_tissue_runs_and_stays_consistent():
     assert sim.counts["births"].sum() > 0 and sim.counts["necrosis"].sum() == 0
 
 
-def test_apc_null_crypt_milestone_ignores_slow_surface_corners():
-    """In 3D a crypt counts as converted once its tube (base and walls) is APC-null; one
-    old cell left on a surface corner must not hold the milestone back."""
-    cfg = _cfg()
-    sim = Simulation(cfg, seed=0, initial_genotypes={4: ["APC"]})
-    sheet, occ = sim.tissue.crypts[4], sim.chains[4]
-    tube = sheet.slots[:, 0] > sim.tissue.surface_row
-    surface = np.flatnonzero(~tube & (occ >= 0))
-    apc_null = sim.pop.alleles[occ[sheet.base_slots[0]]].copy()
-    wild = sim.pop.alleles[sim.chains[0][0]].copy()
-    for s in np.flatnonzero(occ >= 0):                      # convert the whole sheet ...
-        sim.pop.alleles[occ[s]] = apc_null
-    sim.pop.alleles[occ[surface[0]]] = wild                 # ... but one surface cell
-    sim.milestones.pop("APC-null crypt", None)
-    sim.recorder.update_milestones()
-    assert "APC-null crypt" in sim.milestones
+def test_crypt_conversion_endpoints_use_one_criterion_in_both_geometries():
+    """"APC-null crypt" means the whole epithelium in 2D and 3D; "base and walls" excludes
+    the surface in both. One old surface cell holds back only the first."""
+    for cfg, k in ((Config(), 3), (_cfg(), 4)):
+        cfg.mutation.mu = 0.0
+        sim = Simulation(cfg, seed=0, initial_genotypes={k: ["APC"]})
+        crypt, occ = sim.tissue.crypts[k], sim.chains[k]
+        surface = np.flatnonzero((crypt.slots[:, 0] <= sim.tissue.surface_row) & (occ >= 0))
+        apc_null = sim.pop.alleles[occ[crypt.base_slots[0]]].copy()
+        wild = sim.pop.alleles[sim.chains[0][0]].copy()
+        for s in np.flatnonzero(occ >= 0):                  # convert the whole epithelium ...
+            sim.pop.alleles[occ[s]] = apc_null
+        sim.pop.alleles[occ[surface[0]]] = wild             # ... but one surface cell
+        sim.milestones.pop("APC-null crypt", None)
+        sim.recorder.endpoints.clear()
+        sim.recorder.update_milestones()
+        assert "APC-null crypt base and walls" in sim.recorder.endpoints
+        assert "APC-null crypt" not in sim.milestones
+        sim.pop.alleles[occ[surface[0]]] = apc_null
+        sim.recorder.update_milestones()
+        assert "APC-null crypt" in sim.milestones
 
 
 def test_absolute_caps_scale_with_domain_size():

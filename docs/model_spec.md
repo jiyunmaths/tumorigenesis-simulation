@@ -333,16 +333,21 @@ crowding and invasion use the same rules as 2D with 26-neighbour adjacency.
 along block edges and corners, over a plexus below the bases (calibrated so the minimum
 epithelial O₂ matches 2D, 6.9 mmHg). Quasi-steady fields are solved by Jacobi-
 preconditioned conjugate gradients on the 7-point stencil, matrix-free in numba
-(`tumorsim/_fields3d.py`), warm-started from the previous field or from zero.
+(`tumorsim/_fields3d.py`), warm-started from the previous field or from zero. Its dot
+products are parallel reductions, so field values can differ by about 10⁻¹⁵ between thread
+counts: 3D runs are reproducible to round-off, not bitwise (2D runs are bit-exact).
 
 **Domain-scaled caps.** `immune.max_cells` and `angiogenesis.max_tips` were set on the 2D
 section (`geometry.cap_reference_sites` = 7,776 sites). Other domains multiply them by
 sites / 7,776: 13.5 in 3D, giving 5,400 immune cells and 540 tips. Setting the reference
 to 0 keeps them fixed.
 
-**Milestones.** As in 2D, except "APC-null crypt", which in 3D requires the tube (base and
-walls) to be APC-null: surface corners where four ridges meet are fed by one neighbour and
-can hold an old cell for weeks.
+**Milestones.** As in 2D. "APC-null crypt" requires a crypt's whole epithelium (surface
+included) to be APC-null in both geometries. A second endpoint, "APC-null crypt base and
+walls", ignores the surface, again in both geometries; it is kept in `recorder.endpoints`
+(written to milestones.json) rather than in the milestone record, so the 2D regression
+fingerprint is unchanged. The two differ most in 3D, where surface corners (four ridges
+meeting) are fed by one neighbour and can hold an old cell for weeks.
 
 **Validation (wild type, 35 days).** 621 cells per crypt (613–626), 120 births per crypt per
 day against 114 shed + 4.5 apoptosis + 1.2 anoikis, 5.2-day turnover, labelling index 0.55
