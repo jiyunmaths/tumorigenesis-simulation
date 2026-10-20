@@ -89,15 +89,17 @@ class NicheModelParams:
     # 40s–70s; any adenoma 12 and 18 % in the 40s and 50s) jointly with an initiation
     # multiplier (0.25 here), keeping only settings whose 6–9 mm adenomas grow at a rate
     # consistent with repeat CT colonography (a band, 28–54 %, not a target). The data do
-    # NOT pin these values down: settings from (3, 1.4, 3000, ×0.5) to (20, 0.5, 3e4, ×1)
-    # fit as well (docs/human_calibration.md, scripts/run_hybrid.py fitgrowth). One fixed
+    # NOT pin these values down: an ensemble of 17 settings, factor 3–30 and initiation
+    # ×0.125–4, fits as well (configs/lesion_fits.json, whose default fit E01 these are;
+    # docs/human_calibration.md, scripts/run_hybrid.py fitgrowth). One fixed
     # factor (20) gave 0 % adenomas at 50 and 93 % at 80.
     apc_fission_factor: float = 30.0
     apc_fission_sigma: float = 0.5
     lesion_saturation_crypts: float = 30_000.0
     # Lesion arrest: at this rate per year a growing lesion stops its APC-driven extra
     # fission for good and drifts at the normal crypt rate (mean growth period 10 years).
-    # Every setting consistent with both prevalence and growth needed 0.05–0.1 per year.
+    # Favoured (0.025–0.1 per year fit best) but not required: a fit with no arrest is in
+    # the ensemble.
     # 0: lesions never arrest.
     lesion_arrest_per_year: float = 0.1
     # Per-allele mutation probabilities per stem-cell division, from the genome-wide rate

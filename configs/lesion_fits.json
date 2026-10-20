@@ -1,0 +1,285 @@
+{
+ "source": "outputs/hybrid/growth_fit_v4.json (scripts/run_hybrid.py fitgrowth)",
+ "default": "E01",
+ "representatives": [
+  "E01",
+  "E05",
+  "E12",
+  "E06",
+  "E11"
+ ],
+ "fits": {
+  "E01": {
+   "factor": 30,
+   "sigma": 0.5,
+   "saturation": 30000,
+   "multiplier": 0.25,
+   "arrest": 0.1,
+   "delta": 1.03,
+   "delta_sd": 0.34,
+   "p_within": 1.0,
+   "grew": 0.374,
+   "grew_ci": [
+    0.353,
+    0.395
+   ],
+   "growth_lesions": 2065
+  },
+  "E02": {
+   "factor": 12,
+   "sigma": 1.0,
+   "saturation": 3000,
+   "multiplier": 0.25,
+   "arrest": 0.05,
+   "delta": 1.106,
+   "delta_sd": 0.667,
+   "p_within": 0.997,
+   "grew": 0.323,
+   "grew_ci": [
+    0.307,
+    0.339
+   ],
+   "growth_lesions": 3315
+  },
+  "E03": {
+   "factor": 6,
+   "sigma": 1.0,
+   "saturation": 3000,
+   "multiplier": 1.0,
+   "arrest": 0.05,
+   "delta": 1.305,
+   "delta_sd": 0.547,
+   "p_within": 1.0,
+   "grew": 0.266,
+   "grew_ci": [
+    0.236,
+    0.297
+   ],
+   "growth_lesions": 798
+  },
+  "E04": {
+   "factor": 20,
+   "sigma": 0.5,
+   "saturation": 30000,
+   "multiplier": 1.0,
+   "arrest": 0.1,
+   "delta": 1.315,
+   "delta_sd": 0.534,
+   "p_within": 1.0,
+   "grew": 0.359,
+   "grew_ci": [
+    0.321,
+    0.398
+   ],
+   "growth_lesions": 580
+  },
+  "E05": {
+   "factor": 12,
+   "sigma": 1.0,
+   "saturation": 3000,
+   "multiplier": 0.125,
+   "arrest": 0.025,
+   "delta": 1.531,
+   "delta_sd": 0.505,
+   "p_within": 1.0,
+   "grew": 0.357,
+   "grew_ci": [
+    0.344,
+    0.371
+   ],
+   "growth_lesions": 5038
+  },
+  "E06": {
+   "factor": 3,
+   "sigma": 1.4,
+   "saturation": 3000,
+   "multiplier": 1.0,
+   "arrest": 0.1,
+   "delta": 1.626,
+   "delta_sd": 0.564,
+   "p_within": 1.0,
+   "grew": 0.249,
+   "grew_ci": [
+    0.214,
+    0.286
+   ],
+   "growth_lesions": 551
+  },
+  "E07": {
+   "factor": 12,
+   "sigma": 1.4,
+   "saturation": 3000,
+   "multiplier": 0.125,
+   "arrest": 0.1,
+   "delta": 1.664,
+   "delta_sd": 0.518,
+   "p_within": 1.0,
+   "grew": 0.277,
+   "grew_ci": [
+    0.264,
+    0.291
+   ],
+   "growth_lesions": 4308
+  },
+  "E08": {
+   "factor": 6,
+   "sigma": 1.0,
+   "saturation": 3000,
+   "multiplier": 0.5,
+   "arrest": 0.025,
+   "delta": 1.937,
+   "delta_sd": 0.595,
+   "p_within": 0.994,
+   "grew": 0.308,
+   "grew_ci": [
+    0.283,
+    0.334
+   ],
+   "growth_lesions": 1266
+  },
+  "E09": {
+   "factor": 6,
+   "sigma": 1.4,
+   "saturation": 3000,
+   "multiplier": 0.125,
+   "arrest": 0.025,
+   "delta": 2.641,
+   "delta_sd": 0.417,
+   "p_within": 0.992,
+   "grew": 0.404,
+   "grew_ci": [
+    0.389,
+    0.419
+   ],
+   "growth_lesions": 3981
+  },
+  "E10": {
+   "factor": 3,
+   "sigma": 1.4,
+   "saturation": 3000,
+   "multiplier": 0.5,
+   "arrest": 0.05,
+   "delta": 2.72,
+   "delta_sd": 0.676,
+   "p_within": 0.937,
+   "grew": 0.342,
+   "grew_ci": [
+    0.313,
+    0.373
+   ],
+   "growth_lesions": 959
+  },
+  "E11": {
+   "factor": 3,
+   "sigma": 1.4,
+   "saturation": 3000,
+   "multiplier": 0.25,
+   "arrest": 0.0,
+   "delta": 3.079,
+   "delta_sd": 0.335,
+   "p_within": 0.979,
+   "grew": 0.404,
+   "grew_ci": [
+    0.384,
+    0.424
+   ],
+   "growth_lesions": 2304
+  },
+  "E12": {
+   "factor": 3,
+   "sigma": 1.0,
+   "saturation": 30000,
+   "multiplier": 4.0,
+   "arrest": 0.05,
+   "delta": 3.117,
+   "delta_sd": 0.405,
+   "p_within": 0.959,
+   "grew": 0.613,
+   "grew_ci": [
+    0.503,
+    0.712
+   ],
+   "growth_lesions": 80
+  },
+  "E13": {
+   "factor": 6,
+   "sigma": 1.0,
+   "saturation": 3000,
+   "multiplier": 2.0,
+   "arrest": 0.1,
+   "delta": 3.137,
+   "delta_sd": 0.825,
+   "p_within": 0.82,
+   "grew": 0.234,
+   "grew_ci": [
+    0.192,
+    0.282
+   ],
+   "growth_lesions": 338
+  },
+  "E14": {
+   "factor": 30,
+   "sigma": 0.5,
+   "saturation": 30000,
+   "multiplier": 1.0,
+   "arrest": 0.2,
+   "delta": 3.255,
+   "delta_sd": 0.923,
+   "p_within": 0.742,
+   "grew": 0.241,
+   "grew_ci": [
+    0.203,
+    0.283
+   ],
+   "growth_lesions": 432
+  },
+  "E15": {
+   "factor": 12,
+   "sigma": 1.0,
+   "saturation": 30000,
+   "multiplier": 0.25,
+   "arrest": 0.1,
+   "delta": 3.272,
+   "delta_sd": 0.439,
+   "p_within": 0.905,
+   "grew": 0.325,
+   "grew_ci": [
+    0.299,
+    0.353
+   ],
+   "growth_lesions": 1153
+  },
+  "E16": {
+   "factor": 3,
+   "sigma": 1.4,
+   "saturation": 3000,
+   "multiplier": 0.5,
+   "arrest": 0.025,
+   "delta": 3.444,
+   "delta_sd": 0.704,
+   "p_within": 0.759,
+   "grew": 0.381,
+   "grew_ci": [
+    0.357,
+    0.406
+   ],
+   "growth_lesions": 1461
+  },
+  "E17": {
+   "factor": 6,
+   "sigma": 1.0,
+   "saturation": 30000,
+   "multiplier": 2.0,
+   "arrest": 0.1,
+   "delta": 3.9,
+   "delta_sd": 1.064,
+   "p_within": 0.539,
+   "grew": 0.398,
+   "grew_ci": [
+    0.342,
+    0.457
+   ],
+   "growth_lesions": 274
+  }
+ }
+}
