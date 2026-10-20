@@ -55,8 +55,8 @@ def bit(gene: str, allele: int) -> int:
 #   B2M   0.36 kb, ≈ 30 %                                       → ≈ 7.5e-7
 #   KRAS  ≈ 10 specific activating substitutions (G12, G13, Q61) → ≈ 2.3e-8
 # Order-of-magnitude estimates. Per division, at 108 stem-cell divisions per year, APC is
-# ≈ 4.6e-8 per allele; the other genes are scaled relative to it. LOH (the second hit)
-# keeps the model's 10× point-mutation rate.
+# ≈ 4.6e-8 per allele; the other genes are scaled relative to it. The second hit adds LOH
+# at the model's 10× point-mutation rate, not raised by MMR loss.
 HUMAN_RATES_PER_YEAR = {"APC": 5e-6, "TP53": 2.5e-6, "SMAD4": 1.7e-6, "MLH1": 2.4e-6,
                         "B2M": 7.5e-7, "KRAS": 2.3e-8, "CD274": 2.3e-8, "RB1": 0.0}
 
@@ -85,23 +85,24 @@ class NicheModelParams:
     # Variable and saturating lesion growth: each lesion draws its own factor, log-normal
     # with median apc_fission_factor and spread apc_fission_sigma, and fission slows as the
     # lesion grows, by 1 / (1 + crypts / lesion_saturation_crypts). The three were fitted
-    # to screening prevalence by age decade (advanced adenoma 2, 4.5, 7.8, 9.5 % in the
-    # 40s–70s; any adenoma 12 and 18 % in the 40s and 50s) jointly with an initiation
-    # multiplier (0.25 here), keeping only settings whose 6–9 mm adenomas grow at a rate
-    # consistent with repeat CT colonography (a band, 28–54 %, not a target). The data do
-    # NOT pin these values down: an ensemble of 17 settings, factor 3–30 and initiation
-    # ×0.125–4, fits as well (configs/lesion_fits.json, whose default fit E01 these are;
+    # to screening prevalence by age decade (adenomas ≥ 10 mm against 0.31–0.94 × the
+    # clinical advanced-adenoma prevalence of 2, 4.5, 7.8, 9.5 % in the 40s–70s; any adenoma
+    # 12 and 18 % in the 40s and 50s) jointly with an initiation multiplier (4 here),
+    # keeping only settings whose 6–9 mm adenomas grow at a rate consistent with repeat CT
+    # colonography (a band, 28–54 %, not a target). The data do NOT pin these values down:
+    # an ensemble of 24 settings, factor 3–30 and initiation ×0.125–8, fits as well
+    # (configs/lesion_fits.json, whose default fit E01, best at a 0.6 share, these are;
     # docs/human_calibration.md, scripts/run_hybrid.py fitgrowth). One fixed
     # factor (20) gave 0 % adenomas at 50 and 93 % at 80.
-    apc_fission_factor: float = 30.0
+    apc_fission_factor: float = 20.0
     apc_fission_sigma: float = 0.5
     lesion_saturation_crypts: float = 30_000.0
     # Lesion arrest: at this rate per year a growing lesion stops its APC-driven extra
-    # fission for good and drifts at the normal crypt rate (mean growth period 10 years).
-    # Favoured (0.025–0.1 per year fit best) but not required: a fit with no arrest is in
-    # the ensemble.
+    # fission for good and drifts at the normal crypt rate (mean growth period 5 years).
+    # Whether it is needed depends on the ≥ 10 mm share of clinical advanced adenoma: fits
+    # without arrest pass at a 0.94 share but not at 0.6 or 0.31; 0.4 per year never fits.
     # 0: lesions never arrest.
-    lesion_arrest_per_year: float = 0.1
+    lesion_arrest_per_year: float = 0.2
     # Per-allele mutation probabilities per stem-cell division, from the genome-wide rate
     # (see HUMAN_RATES_PER_YEAR). Nicholson et al.'s marker-gene rate, 4.44e-6 per
     # division, predicts 15 % of crypts with a fixed driver by age 50 (observed ≈ 1 %).
@@ -146,8 +147,10 @@ def _fitness(code, apc0, apc1, kras0, kras1, tp0, tp1, w_apc, w_kras, w_tp53):
 @njit(cache=True)
 def _mutation_rate(code, n_genes, gene_rate, onco, mu, loh, onco_f, mmr_f, mlh1_bits):
     """Total per-division probability of a new hit, summed over alleles, and nothing else.
-    Tumour suppressors: first allele μ·rate, second allele μ·rate·loh once the first is
-    hit. Oncogenes: one activating hit, μ·rate·onco_f. MLH1 loss multiplies everything."""
+    Tumour suppressors: first allele μ·rate; once the first is hit, the second by a point
+    mutation (μ·rate) or by LOH (μ·rate·loh). Oncogenes: one activating hit, μ·rate·onco_f.
+    MLH1 loss multiplies point mutations, not LOH, a chromosomal event; the same rule as
+    genotype.mutate in the agent model (without its DNA-damage term)."""
     m = mmr_f if (code & mlh1_bits) == mlh1_bits else 1.0
     total = 0.0
     for g in range(n_genes):
@@ -161,7 +164,7 @@ def _mutation_rate(code, n_genes, gene_rate, onco, mu, loh, onco_f, mmr_f, mlh1_
             if not a0 and not a1:
                 total += 2 * r
             elif a0 != a1:
-                total += r * loh
+                total += r + mu * gene_rate[g] * loh
     return total
 
 
@@ -186,7 +189,7 @@ def _mutate(code, n_genes, gene_rate, onco, mu, loh, onco_f, mmr_f, mlh1_bits):
                 if u <= 0:
                     return code | (1 << (2 * g + (0 if np.random.random() < 0.5 else 1)))
             elif a0 != a1:
-                u -= r * loh
+                u -= r + mu * gene_rate[g] * loh
                 if u <= 0:
                     return code | (1 << (2 * g + (1 if a0 else 0)))
     return code

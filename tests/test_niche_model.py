@@ -58,8 +58,8 @@ def test_mutation_rates_follow_the_two_hit_rules():
     expected += sum(mp.mu * r * mp.oncogene_factor for g, r in zip(genotype.GENES, rate)
                     if g in genotype.ONCOGENES)
     assert wt == pytest.approx(expected)
-    one_hit = _mutation_rate(bit("APC", 0), *args)              # APC second hit by LOH
-    assert one_hit - wt == pytest.approx(mp.mu * (mp.loh_factor - 2))
+    one_hit = _mutation_rate(bit("APC", 0), *args)              # APC second hit: point or LOH
+    assert one_hit - wt == pytest.approx(mp.mu * (1 + mp.loh_factor - 2))
     mmr = _mutation_rate(bit("MLH1", 0) | bit("MLH1", 1), *args)
     assert mmr > 50 * wt                                        # MMR loss is a mutator
 
@@ -171,3 +171,30 @@ def test_fast_and_lesion_models_agree_with_arrest():
     np.testing.assert_allclose(q(fast), q(full), atol=0.4)
     assert np.mean(fast >= 100) == pytest.approx(np.mean(full >= 100), abs=0.05)
     assert les.arrested.mean() > 0.85                         # most lesions arrested by 25 y
+
+
+@pytest.mark.parametrize("mlh1_null", [False, True])
+def test_second_hit_rule_matches_the_agent_model(mlh1_null):
+    """The niche model's second-hit rate equals the agent model's per-division probability
+    (genotype.mutate, no DNA damage): point mutation raised by MMR loss plus unscaled LOH,
+    so (mmr + loh)·μ with MLH1 lost, not mmr·loh·μ."""
+    from tumorsim.config import MutationParams
+    mp = MutationParams(mu=1e-4, loh_factor=10.0, mmr_factor=100.0, damage_factor=0.0,
+                        gene_rates={g: (1.0 if g == "APC" else 0.0) for g in genotype.GENES})
+    rate = np.array([mp.gene_rates[g] for g in genotype.GENES])
+    onco = np.array([g in genotype.ONCOGENES for g in genotype.GENES], np.int64)
+    mlh1 = bit("MLH1", 0) | bit("MLH1", 1)
+    code = bit("APC", 0) | (mlh1 if mlh1_null else 0)
+    niche = _mutation_rate(code, len(genotype.GENES), rate, onco, mp.mu, mp.loh_factor,
+                           mp.oncogene_factor, mp.mmr_factor, mlh1)
+    n, hits = 200_000, 0
+    rng = np.random.default_rng(5)
+    cell = genotype.wild_type(1)[0]
+    cell[genotype.GENE_INDEX["APC"], 0] = True
+    if mlh1_null:
+        cell[genotype.GENE_INDEX["MLH1"]] = True
+    for _ in range(n):
+        hits += bool(genotype.mutate(cell.copy(), 0.0, mp, rng))
+    expected = mp.mu * ((mp.mmr_factor if mlh1_null else 1.0) + mp.loh_factor)
+    assert niche == pytest.approx(expected)
+    assert hits / n == pytest.approx(expected, rel=4 / np.sqrt(expected * n))

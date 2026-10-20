@@ -68,3 +68,24 @@ def test_bootstrap_measures_the_loss_of_averaged_prevalence():
     boot = rh.bootstrap_delta(np.stack([blocks, np.tile(rh.TARGETS, (40, 1))]), 4.0)
     assert 0.1 < boot["loss_sd"][0] < 0.5
     assert boot["loss_sd"][1] < 1e-9 and boot["p_within"][1] == 1.0     # the exact fit
+
+
+def test_size_share_scales_only_the_advanced_targets():
+    t = rh.targets(0.31)
+    n = len(rh.DATA_ADV)
+    assert t[:n] == pytest.approx(0.31 * np.array(list(rh.DATA_ADV.values())))
+    assert t[n:] == pytest.approx(list(rh.DATA_ANY.values()))
+    r = dict(zip(rh.TARGET_KEYS, t))
+    assert rh.prevalence_loss(r, 0.31) == pytest.approx(0.0)
+    assert rh.prevalence_loss(r, 1.0) > 10
+
+
+def test_fit_creates_its_output_directory_before_computing(tmp_path, monkeypatch):
+    """A fresh checkout has no outputs/; the fit must not lose hours of work at the end."""
+    monkeypatch.setattr(rh, "OUT", tmp_path / "absent" / "hybrid")
+    args = rh.argparse.Namespace(out="sub/fit.json", save=False, size_share=[0.6], colons=40, reps=2,
+                                 workers=1, primary_share=0.6,
+                                 grid='{"factor": [30], "sigma": [0.5], "saturation": [30000], '
+                                      '"multiplier": [0.25], "arrest": [0.1]}')
+    rh.fitgrowth(args)
+    assert (tmp_path / "absent" / "hybrid" / "sub" / "fit.json").stat().st_size > 0

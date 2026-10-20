@@ -206,8 +206,9 @@ mutation, to age 80 (`scripts/run_hybrid.py lesions`).
 | 80 | 93 % | 2.4 | 17 % | 2 % | 4 % | 1 % |
 
 At 60 the model matches screening (14–33 %, 0.15–0.4 per person), which the colon-level
-calibration was not fitted to in this form. Progression to a second driver appears in a
-few percent of people by 80, the order of lifetime colorectal cancer risk (≈ 4–5 %).
+calibration was not fitted to in this form. A crypt with a second driver appears in a few
+percent of people by 80. That is a precursor frequency, not a cancer endpoint, so it is not
+compared with colorectal cancer incidence.
 
 **Spatial phase for the advanced crypts.** The 7 crypts carrying APC loss and KRAS at 80
 (from 2 lesions) were handed to the human 2D agent model inside an APC-null lesion. All 7
@@ -236,12 +237,31 @@ screening colonoscopies, Table 2); any adenoma (≥ 2 mm, ≈ 470 crypts) ≈ 12
 and ≈ 18 % in the 50s. No sourced any-adenoma figures for the 60s and 70s were found, so
 they are not targeted. Crypt counts per adenoma size are uncertain within about 2×.
 
+**The advanced endpoint.** Clinically (Kolligs et al. 2011), an advanced adenoma is ≥ 10 mm
+*or* has high-grade dysplasia *or* villous / tubulovillous histology. The model has size
+only, so its ≥ 10 mm prevalence is compared with a **share** of the clinical prevalence,
+assumed constant with age. The share is uncertain:
+* 31 %: 76 of 248 polyps with advanced histology were ≥ 10 mm in a screening cohort with
+  measured sizes (Tsai & Strum 2011; per polyp, not per person);
+* 94 %: 116 of 123 advanced adenomas were ≥ 10 mm at CT colonography screening (Kim,
+  Pickhardt & Taylor 2007, AJR; lesions ≥ 6 mm only, so diminutive ones are missing).
+
+The fit runs at 0.31, 0.6 and 0.94 (`SIZE_SHARES`); 0.6, the midpoint, picks the default.
+Earlier fits compared size ≥ 10 mm with the full clinical prevalence, in effect a share of
+1.
+
 **Initiation.** Lesion start ages are pooled from five colons (10⁷ crypts each) run to age
 80 without APC-driven fission, logging the age at which each crypt lineage first became
-APC-null (`colon --tag initiations`): 306 initiations, 61 per colon by 80 (34 by 60), at a
-rate rising steadily with age (3, 10, 25, 36, 38, 60, 65, 69 per decade from birth). An
-earlier fit drew start ages from a single colon run only to 60, so no lesion could start
-after 60; that was wrong for prevalence at 65–80. Lesions per colon are Poisson, with a
+APC-null (`colon --tag initiations`): 352 initiations, 70 per colon by 80 (40 by 60), at a
+rate rising with age (0.6, 3.4, 4.2, 6.8, 13, 12, 14, 16 per colon per decade from birth).
+The niche model's second hit now follows the agent model (`genotype.mutate`): a point
+mutation, raised by MMR loss, plus LOH, which is not. It used to multiply LOH by the MMR
+factor (1,000 μ instead of 110 μ once MLH1 is lost; 10 μ instead of 11 μ otherwise), and a
+test now checks the two models against each other. The pool under the old rule had 306
+initiations; the new one has 15 % ± 9 % more with the same age distribution
+(Kolmogorov–Smirnov p = 0.59), which the initiation multiplier absorbs. An earlier fit drew
+start ages from a single colon run only to 60, so no lesion could start after 60; that was
+wrong for prevalence at 65–80. Lesions per colon are Poisson, with a
 mean scaled by an initiation-rate multiplier, since the initiation rate rests on the
 order-of-magnitude mutation rates. The pooled ages are tracked in
 `configs/lesion_initiations.json` (written by `run_hybrid.py pool-initiations`), so fits do
@@ -287,106 +307,116 @@ simulation and the colon-scale niche model, and tests check that the fast and le
 agree with arrest enabled. An earlier version let arrested lesions keep the saturation
 term in the fast model only, so the fitting and full models differed.
 
-**The fit** (`run_hybrid.py fitgrowth`, results in `outputs/hybrid/growth_fit_v4.json`).
-Growth (factor 3–50, spread 0.25–1.4, saturation 800–3 × 10⁴), arrest (0–0.2 per year) and
-the initiation multiplier (×0.125–4) span 2,160 settings, each scored on prevalence with the
-fast size model over 4 × 1,000 colons. All multipliers of a growth setting share one set of
-lesions, thinned from the largest multiplier (thinning a Poisson count keeps it Poisson).
-Every setting within 3 × the cutoff of the best (582) is re-scored on fresh seeds, so the
-selection does not reuse the noise it selected on; everything below is from that second
-stage.
+**The fit** (`run_hybrid.py fitgrowth`, results in `outputs/hybrid/growth_fit_v6.json`).
+Growth (factor 3–50, spread 0.25–1.4, saturation 800–3 × 10⁴), arrest (0–0.4 per year)
+and the initiation multiplier (×0.125–8) span 3,024 settings, each scored on prevalence
+with the fast size model over 4 × 1,000 colons. All multipliers of a growth setting share
+one set of lesions, thinned from the largest multiplier (thinning a Poisson count keeps it
+Poisson). Every setting within 3 × the cutoff of the best at any share (1,267) is
+re-scored on fresh seeds, so the selection does not reuse the noise it selected on;
+everything below is from that second stage.
 
-* *Prevalence loss.* Squared misfit to the six screening targets, each with an assumed
-  tolerance of 0.3 × target + 0.5 points. The tolerances are not measured standard
-  deviations, and settings are whole five-parameter points rather than profiles over
-  nuisance parameters, so the loss is **not a likelihood** and the cutoff is **not a
-  confidence region**. A setting "fits prevalence" if its loss is within a heuristic Δ = 4
-  of the best (about one target off by two more tolerances than the best setting); results
-  are also shown at Δ = 2 and 8.
+* *Prevalence loss.* Squared misfit to the six screening targets (the advanced ones scaled
+  by the share), each with an assumed tolerance of 0.3 × target + 0.5 points. The
+  tolerances are not measured standard deviations, and settings are whole five-parameter
+  points rather than profiles over nuisance parameters, so the loss is **not a
+  likelihood** and the cutoff is **not a confidence region**. A setting "fits prevalence"
+  if its loss is within a heuristic Δ = 4 of the best at that share (about one target off
+  by two more tolerances than the best setting); results are also shown at Δ = 2 and 8.
 * *Simulation noise.* The colons of each replicate are split into 10 blocks (40 in all),
   shared by every setting through common seeds. A bootstrap resamples the same blocks for
   every setting, recomputes the loss of the averaged prevalence and subtracts that draw's
   minimum over settings, giving the SD of Δloss and the fraction of draws in which a setting
-  stays within the cutoff. The SD of Δloss is 0.3–1.2 among settings that fit prevalence.
+  stays within the cutoff. The SD of Δloss is about 0.6 (at most 1.5) among settings that
+  fit prevalence.
 * *Growth.* Growth among 6–9 mm lesions at 57 does not depend on the initiation multiplier,
-  so it pools every lesion of every replicate: 80–8,700 lesions per growth setting, with a
+  so it pools every lesion of every replicate: 90–13,000 lesions per growth setting, with a
   95 % Wilson interval. A setting is "growth-consistent" if that interval overlaps the band.
 
-**Results.** 48 settings fit prevalence; 17 of them are also growth-consistent (21 and 8 at
-Δ = 2, 90 and 29 at Δ = 8). The 17 form the ensemble in `configs/lesion_fits.json`, with
-every parameter (including the initiation multiplier), Δloss, its bootstrap SD, the
-fraction of draws within the cutoff and the growth fraction:
+**Results by share.**
 
-| | Fit prevalence and growth (Δ ≤ 4) | Δ ≤ 2 | Δ ≤ 8 |
+| ≥ 10 mm share of clinical advanced | 0.31 | 0.6 (primary) | 0.94 |
 |---|---|---|---|
-| Settings | 17 | 8 | 29 |
-| Growth factor | 3–30 | 3–30 | 3–50 |
-| Spread | 0.5–1.4 | 0.5–1.4 | 0.25–1.4 |
-| Saturation | 3,000–3 × 10⁴ | 3,000–3 × 10⁴ | 3,000–3 × 10⁴ |
-| Initiation multiplier | ×0.125–4 | ×0.125–1 | ×0.125–4 |
-| Arrest per year | 0–0.2 | 0.025–0.1 | 0–0.2 |
+| Fit prevalence (Δ ≤ 4) | 40 | 51 | 45 |
+| … and growth-consistent: Δ ≤ 2 / 4 / 8 | 0 / 2 / 8 | 3 / 8 / 24 | 6 / 16 / 33 |
+| Growth factor (Δ ≤ 4, consistent) | 3–20 | 3–30 | 3–20 |
+| Initiation multiplier | ×4–8 | ×0.125–4 | ×0.125–8 |
+| Arrest per year | 0.1 | 0.05–0.2 | 0–0.2 |
+| Best consistent Δ with no arrest | 13.6 | 6.9 | 3.4 |
+| Best consistent Δ at 0.4 per year | 11.7 | 18.8 | 24.3 |
 
-* **Growth and initiation are not separable.** At any cutoff, fits span a 10-fold range of
-  growth factor and an 8- to 32-fold range of initiation: fast growth from few lesions
-  fits as well as slow, variable growth from many. An earlier claim that the data pin
-  initiation at ×1 came from fitting the size mix as if it were an adenoma-only target and
-  is withdrawn.
-* **The growth data do constrain growth.** The settings that fit prevalence best (Δ < 1)
-  let lesions saturate or vary so much that only 11–17 % of 6–9 mm adenomas still grow,
-  outside the band; they are excluded. What remains are settings in which most lesions
-  that reach 6–9 mm are still growing.
-* **Arrest is favoured, not required.** The best growth-consistent Δ at each arrest rate is
-  3.08 (none), 1.53 (0.025 per year), 1.11 (0.05), 1.03 (0.1) and 3.26 (0.2). Fit E11
-  has no arrest (factor 3, spread 1.4, saturation 3,000, initiation ×0.25): Δ = 3.08
-  (bootstrap SD 0.34, within the cutoff in 98 % of draws), with 40 % growth among 2,304
-  lesions (95 % interval 38–42 %). Arrest at 0.025–0.1 per year fits a little better, but
-  whether arrest is needed depends on the heuristic cutoff (no-arrest fits fall out at
-  Δ = 2), so these data do not establish it. An earlier statement that arrest is required
-  rested on growth estimates from about ten lesions per setting and on compounded growth
-  thresholds; it is withdrawn.
+* **Growth and initiation are not separable.** At every share, fits span up to a 10-fold
+  range of growth factor and up to a 64-fold range of initiation: fast growth from few
+  lesions fits as well as slow growth from many. The top of the initiation range (×8) is
+  the edge of the grid, so higher initiation is not excluded. An earlier claim that the
+  data pin initiation at ×1 came from fitting the size mix as if it were an adenoma-only
+  target and is withdrawn.
+* **Whether lesions must stop growing depends on the advanced endpoint.** If nearly all
+  clinical advanced adenomas are ≥ 10 mm (0.94), a fit without arrest passes (Δ = 3.4,
+  factor 6, initiation ×0.25), as in the previous fit. At 0.6 the best no-arrest fit is at
+  Δ = 6.9 and at 0.31 at Δ = 13.6, outside the cutoff: the fewer advanced adenomas are
+  large, the more lesions must stop short of 10 mm. Arrest at 0.4 per year (2.5 years of
+  growth) fails at every share, so arrest, if present, is 0.05–0.2 per year. These data do
+  not establish arrest; they tie it to the size share, which needs per-person size and
+  histology data to pin down.
+* **The growth data constrain growth, and conflict with prevalence at low shares.** The
+  settings that fit prevalence best let lesions saturate or vary so much that only 8–17 %
+  of 6–9 mm adenomas still grow, below the band; they are excluded. At 0.31 no setting
+  fits both within Δ = 2, and the two within Δ = 4 sit at the lower edge of the band or
+  above it with initiation ×4–8.
 
-The default fit is E01 (factor 30, spread 0.5, saturation 3 × 10⁴, initiation ×0.25,
-arrest 0.1 per year; Δ = 1.03), which is also `NicheModelParams`' default; a test checks
-that the two agree. Five representatives span the ensemble: the default and the fits with
-the lowest and highest initiation, the lowest growth factor and the lowest arrest. Full
-lesion simulations of each (300 colons, seed independent of the fit):
+The default fit is E01, the best at the primary share: factor 20, spread 0.5, saturation
+3 × 10⁴, initiation ×4, arrest 0.2 per year (Δ = 1.0 at 0.6). `NicheModelParams` defaults
+are that fit, and a test checks that the two agree. The ensemble in
+`configs/lesion_fits.json` holds the 24 settings that fit at one or more shares, each with
+its Δloss, bootstrap SD and within-cutoff fraction at each share and its growth fraction.
+Six representatives span it: the default, the best at 0.31 and at 0.94, and the fits with
+the lowest and highest initiation and the lowest arrest. Full lesion simulations of each
+(300 colons, seed independent of the fit):
 
-| | Data | E01 (default) | E05 | E12 | E06 | E11 |
-|---|---|---|---|---|---|---|
-| Factor, spread, saturation | | 30, 0.5, 3 × 10⁴ | 12, 1.0, 3,000 | 3, 1.0, 3 × 10⁴ | 3, 1.4, 3,000 | 3, 1.4, 3,000 |
-| Initiation, arrest | | ×0.25, 0.1 / yr | ×0.125, 0.025 / yr | ×4, 0.05 / yr | ×1, 0.1 / yr | ×0.25, none |
-| Any adenoma, 45 / 55 | 12 / 18 % | 12 / 19 % | 7 / 14 % | 7 / 13 % | 8 / 15 % | 5 / 14 % |
-| Any adenoma, 65 / 75 / 80 | — | 34 / 47 / 51 % | 25 / 39 / 44 % | 24 / 37 / 46 % | 22 / 29 / 32 % | 25 / 38 / 45 % |
-| Advanced, 45 / 55 / 65 / 75 | 2 / 4.5 / 7.8 / 9.5 % | 3.0 / 6.0 / 7.3 / 15.7 % | 1.7 / 4.0 / 6.3 / 10.7 % | 1.0 / 3.7 / 7.3 / 12.0 % | 2.3 / 4.7 / 7.7 / 9.7 % | 2.3 / 4.0 / 7.0 / 12.0 % |
-| Size mix ≤ 5 / 6–9 / ≥ 10 mm (report) | polyps: 75 / 18 / 7 % | 55 / 22 / 23 % | 44 / 32 / 25 % | 41 / 29 / 29 % | 40 / 29 / 31 % | 60 / 17 / 23 % |
-| APC + KRAS crypt by 80 | — | 1.3 % | 0.7 % | 1.7 % | 0.3 % | 0.7 % |
+| | Data | E01 (default, 0.6) | E15 (best at 0.31) | E09 (best at 0.94) | E10 | E14 | E21 |
+|---|---|---|---|---|---|---|---|
+| Factor, spread, saturation | | 20, 0.5, 3 × 10⁴ | 3, 1.0, 3,000 | 3, 1.4, 3,000 | 20, 1.0, 3,000 | 3, 1.0, 3 × 10⁴ | 6, 1.0, 3,000 |
+| Initiation, arrest | | ×4, 0.2 / yr | ×8, 0.1 / yr | ×1, 0.1 / yr | ×0.125, 0.1 / yr | ×8, 0.1 / yr | ×0.25, none |
+| Lesions per colon by 80 | | 282 | 564 | 71 | 9 | 564 | 18 |
+| Any adenoma, 45 / 55 | 12 / 18 % | 9 / 14 % | 6 / 11 % | 11 / 17 % | 12 / 18 % | 6 / 12 % | 6 / 13 % |
+| Any adenoma, 65 / 75 / 80 | — | 27 / 39 / 43 % | 21 / 31 / 38 % | 25 / 34 / 39 % | 26 / 35 / 39 % | 19 / 29 / 34 % | 29 / 44 / 51 % |
+| ≥ 10 mm, 45 / 55 / 65 / 75 | share × 2 / 4.5 / 7.8 / 9.5 % | 1.0 / 2.3 / 4.3 / 4.7 % | 0.3 / 0.3 / 1.7 / 3.3 % | 1.7 / 4.7 / 8.0 / 11.7 % | 1.7 / 4.7 / 8.0 / 10.0 % | 1.7 / 3.7 / 4.0 / 6.3 % | 0.7 / 2.0 / 5.7 / 11.3 % |
+| Size mix ≤ 5 / 6–9 / ≥ 10 mm (report) | polyps: 75 / 18 / 7 % | 64 / 22 / 14 % | 78 / 20 / 2 % | 48 / 25 / 27 % | 39 / 36 / 25 % | 57 / 14 / 29 % | 54 / 34 / 12 % |
+| APC + KRAS crypt by 80 | — | 0.7 % | 0.3 % | 1.7 % | 1.0 % | 0.3 % | 1.0 % |
 
-The fast model's growth fractions (25–61 %, from hundreds to thousands of lesions) are the
-growth check; the full simulations follow only 6–12 lesions of 6–9 mm each, too few to
-check growth (2 to 4 grew in each).
+The full simulations follow the fast model within their noise. The fast model's growth
+fractions (from hundreds to thousands of lesions) are the growth check; the full
+simulations follow only 6–19 lesions of 6–9 mm each, too few to check growth.
 
 ![Adenoma prevalence by age](figures/adenoma_age_curve.png)
 
 **Progression.** Across the representatives, a crypt carrying APC loss and KRAS appears in
 0.3–1.7 % of people by 80 (1–5 of 300 colons each, too few to rank the fits), and APC with
-TP53 or SMAD4 loss in up to about 1 %. The cumulative colorectal cancer risk to age 80 is
-about 3 %; the model has four driver genes and no further steps to cancer, so this is an
-order-of-magnitude agreement. Downstream predictions should be shown across the ensemble,
-not from the default alone. Crypts with APC loss and KRAS form adenomas in the agent model
-(all 12 handed over in earlier runs).
+TP53 or SMAD4 loss in up to about 2 %. These are precursor frequencies. The model has four
+driver genes and no step from them to invasive cancer, so they are **not** compared with
+colorectal cancer incidence and do not validate malignant progression; that needs a cancer
+endpoint in the model. Downstream predictions should be shown across the ensemble, not from
+the default alone. Crypts with APC loss and KRAS form adenomas in the agent model (all 12
+handed over in earlier runs).
 
 **Open issues.**
-* The representatives put 23–31 % of adenomas at ≥ 10 mm, against 7 % of polyps in Tsai &
-  Strum. The populations differ, but the gap is too large for that alone: the model
-  probably has too many large adenomas. Most also overshoot advanced adenomas at 75
-  (10.7–15.7 % against 9.5 %).
+* The advanced endpoint rests on an assumed size share, constant with age. Pinning it
+  down needs per-person data on the largest adenoma and its histology by age, or a
+  histology model (dysplasia grade, villous change) so the clinical endpoint can be
+  computed directly.
+* At low shares, prevalence and growth pull against each other, and most fits fall short
+  of any-adenoma prevalence in the 40s (6–9 % against 12 %).
 * Separating growth from initiation needs data that measure one of them directly: an
   adenoma-only size distribution counting every lesion, growth on repeat imaging without
   selective removal, or lesion counts per person by age.
 * The cutoff is heuristic. A coverage statement would need a likelihood for the screening
   data (cohort sizes and between-cohort spread) and profiling over nuisance parameters.
+* Initiation ×8 is the edge of the grid.
 * Regression is not modelled: 28 % of all 6–9 mm polyps shrank on CT colonography, and no
   model lesion shrinks that much in 2.3 years. Part of that may be measurement variability.
+* The niche model omits the agent model's DNA-damage term on point mutations; damage is
+  small in the human configuration.
 * The size thresholds rest on a crypt density uncertain within about 2×.
 * The agent model's spatial phase lasts 90 days and has no crypt fission, so it shows
   each lesion's immediate fate, not years of adenoma growth.
@@ -399,8 +429,9 @@ not from the default alone. Crypts with APC loss and KRAS form adenomas in the a
 4. ~~Geometry scaled to human crypts (target 1)~~ done in 2D; the 3D patch is next.
 5. ~~The hybrid time-scale model (targets 8, 10–12)~~ niche model with APC-driven fission,
    variable and saturating growth and optional lesion arrest, fitted to screening
-   prevalence with repeat-imaging growth as a consistency filter; an ensemble of 17 fits
-   remains, so growth and initiation are not yet separated and arrest is favoured but not
-   established. The hybrid carries lesions to spatial adenomas. Next: data that separate
+   prevalence (size ≥ 10 mm against 0.31–0.94 × the clinical advanced endpoint) with
+   repeat-imaging growth as a consistency filter; an ensemble of 24 fits remains, so
+   growth and initiation are not yet separated, and whether lesions must stop growing
+   depends on the size share. The hybrid carries lesions to spatial adenomas. Next: data that separate
    growth from initiation, lesion regression, crypt fission in the agent model, and the
    3D patch at human size.

@@ -217,12 +217,20 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 BLOCKS_PER_REP = 10     # colon blocks per replicate, the units of the bootstrap
 
 
-def prevalence_loss(r) -> float | np.ndarray:
+def targets(share: float = 1.0) -> np.ndarray:
+    """Model-scale targets in TARGET_KEYS order: the model's advanced read-out is size
+    ≥ 10 mm alone, so it is compared with `share` × the clinical advanced prevalence
+    (SIZE_SHARES); any-adenoma targets are unchanged."""
+    return TARGETS * np.array([share] * len(DATA_ADV) + [1.0] * len(DATA_ANY))
+
+
+def prevalence_loss(r, share: float = 1.0) -> float | np.ndarray:
     """Squared misfit to screening prevalence, each target with an assumed tolerance
     0.3·t + 0.005 (cohort spread and the crypt-count conversion). Takes a read-out dict or
     an array of prevalence vectors (last axis in TARGET_KEYS order)."""
     p = np.array([r[k] for k in TARGET_KEYS]) if isinstance(r, dict) else np.asarray(r)
-    loss = (((p - TARGETS) / (0.3 * TARGETS + 0.005)) ** 2).sum(-1)
+    t = targets(share)
+    loss = (((p - t) / (0.3 * t + 0.005)) ** 2).sum(-1)
     return float(loss) if np.ndim(loss) == 0 else loss
 
 
@@ -267,7 +275,7 @@ def _fit_setting(job) -> list[dict]:
         r = {k: float(np.mean([x[k] for x in reads[m]])) for k in reads[m][0]
              if k not in ("grew", "shrank", "small_followed")}
         rows.append(dict(factor=factor, sigma=sigma, saturation=sat, multiplier=m, arrest=arrest,
-                         loss=prevalence_loss(r), blocks=np.concatenate(blocks[m]),
+                         blocks=np.concatenate(blocks[m]),
                          grew=grew / max(n, 1), grew_ci=wilson(grew, n), shrank=shrank / max(n, 1),
                          small_followed=n, **r))
     return rows
@@ -280,7 +288,8 @@ DELTA = 4.0
 BOOTSTRAP = 1000
 
 
-def bootstrap_delta(blocks: np.ndarray, delta: float, draws: int = BOOTSTRAP, seed: int = 0) -> dict:
+def bootstrap_delta(blocks: np.ndarray, delta: float, draws: int = BOOTSTRAP, seed: int = 0,
+                    share: float = 1.0) -> dict:
     """Simulation uncertainty of each setting's loss and Δloss. `blocks` is (settings,
     blocks, targets) of block prevalences; all settings share seeds, so each draw resamples
     the same blocks for every setting, recomputes the loss of the averaged prevalence and
@@ -288,7 +297,7 @@ def bootstrap_delta(blocks: np.ndarray, delta: float, draws: int = BOOTSTRAP, se
     rng = np.random.default_rng(seed)
     nb = blocks.shape[1]
     w = np.array([np.bincount(rng.integers(nb, size=nb), minlength=nb) for _ in range(draws)]) / nb
-    loss = prevalence_loss(np.einsum("dk,skt->dst", w, blocks))         # (draws, settings)
+    loss = prevalence_loss(np.einsum("dk,skt->dst", w, blocks), share)  # (draws, settings)
     d = loss - loss.min(axis=1, keepdims=True)
     return dict(loss_sd=loss.std(0), delta_sd=d.std(0), p_within=(d <= delta).mean(0))
 
@@ -298,98 +307,127 @@ def fitgrowth(args) -> None:
     multiplier to screening prevalence by decade, with the fast size model, then the growth
     of 6–9 mm adenomas on repeat CT colonography as a consistency filter.
 
-    Stage 1 scores the whole grid; stage 2 re-scores every setting within 3·DELTA of the
-    stage-1 minimum on fresh seeds, so selection does not reuse the noise it selected on.
-    A setting fits prevalence if its loss is within the heuristic DELTA of the stage-2
-    minimum; it is consistent with growth if the 95 % interval of its pooled growth fraction
-    overlaps GROWTH_BAND. Simulation noise in loss and Δloss comes from a block bootstrap
+    The model's advanced read-out (≥ 10 mm) is fitted to each share in SIZE_SHARES of the
+    clinical advanced prevalence in turn. Stage 1 scores the whole grid; stage 2 re-scores,
+    on fresh seeds, every setting within 3·DELTA of the stage-1 minimum at any share, so
+    selection does not reuse the noise it selected on. At each share a setting fits
+    prevalence if its loss is within the heuristic DELTA of the stage-2 minimum; it is
+    consistent with growth if the 95 % interval of its pooled growth fraction overlaps
+    GROWTH_BAND. Simulation noise in loss and Δloss comes from a block bootstrap
     (bootstrap_delta), and the ensemble is shown at other cutoffs too."""
     import itertools
+    import multiprocessing
     from concurrent.futures import ProcessPoolExecutor
+    out = OUT / args.out                     # fail now, not after hours of computing
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.touch()
+    if args.save:
+        FITS.parent.mkdir(parents=True, exist_ok=True)
+        FITS.touch()
+    shares = tuple(args.size_share)
     grid = json.loads(args.grid) if args.grid else dict(
         factor=(3, 6, 12, 20, 30, 50), sigma=(0.25, 0.5, 1.0, 1.4), saturation=(800, 3000, 30000),
-        multiplier=(0.125, 0.25, 0.5, 1.0, 2.0, 4.0), arrest=(0.0, 0.025, 0.05, 0.1, 0.2))
+        multiplier=(0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0), arrest=(0.0, 0.025, 0.05, 0.1, 0.2, 0.4))
     settings = list(itertools.product(*(grid[k] for k in ("factor", "sigma", "saturation", "arrest"))))
     mults = tuple(grid["multiplier"])
+    key = lambda r: (r["factor"], r["sigma"], r["saturation"], r["arrest"])  # noqa: E731
 
     def run(sets, seeds):
         jobs = [(g, mults, args.colons, seeds) for g in sets]
-        with ProcessPoolExecutor(args.workers) as ex:
+        # spawn, not fork: the parent has numba threads, and forking those can deadlock
+        with ProcessPoolExecutor(args.workers, mp_context=multiprocessing.get_context("spawn")) as ex:
             return [r for rows in ex.map(_fit_setting, jobs) for r in rows]
 
     seeds1 = tuple(11 + k for k in range(args.reps))
     seeds2 = tuple(111 + k for k in range(args.reps))
     stage1 = run(settings, seeds1)
-    lo1 = min(r["loss"] for r in stage1)
-    cand = sorted({(r["factor"], r["sigma"], r["saturation"], r["arrest"])
-                   for r in stage1 if r["loss"] <= lo1 + 3 * DELTA})
-    res = sorted(run(cand, seeds2), key=lambda r: r["loss"])
-    for r in stage1:
-        r.pop("blocks")
-    boot = bootstrap_delta(np.array([r.pop("blocks") for r in res]), DELTA)
-    for i, r in enumerate(res):
-        r.update(loss_sd=float(boot["loss_sd"][i]), delta_sd=float(boot["delta_sd"][i]),
-                 p_within=float(boot["p_within"][i]))
-    lo = res[0]["loss"]
+    cand = set()
+    for sh in shares:
+        loss1 = np.array([prevalence_loss(r, sh) for r in stage1])
+        cand |= {key(r) for r, l in zip(stage1, loss1) if l <= loss1.min() + 3 * DELTA}
+    res = run(sorted(cand), seeds2)
+    blocks = np.array([r.pop("blocks") for r in res])
     consistent = lambda r: r["grew_ci"][1] >= GROWTH_BAND[0] and r["grew_ci"][0] <= GROWTH_BAND[1]  # noqa: E731
     for r in res:
-        r["delta"], r["growth_consistent"] = r["loss"] - lo, consistent(r)
+        r["growth_consistent"] = consistent(r)
     span = lambda rows, k: (min(r[k] for r in rows), max(r[k] for r in rows)) if rows else None  # noqa: E731
-    sens = {}
-    for d in (2.0, DELTA, 8.0):
-        near = [r for r in res if r["delta"] <= d]
-        ok = [r for r in near if r["growth_consistent"]]
-        sens[str(d)] = dict(near=len(near), consistent=len(ok),
-                            spans={k: span(ok, k) for k in FIT_KEYS})
-    # does the growth check require arrest? best loss among growth-consistent settings at
-    # each arrest rate, relative to the best overall
-    profile = {str(a): min((r["delta"] for r in res if r["arrest"] == a and r["growth_consistent"]),
-                           default=None) for a in grid["arrest"]}
-    ens = [r for r in res if r["delta"] <= DELTA and r["growth_consistent"]]
-    near = [r for r in res if r["delta"] <= DELTA]
-    (OUT / args.out).write_text(json.dumps(dict(
+    by_share = {}
+    for sh in shares:
+        loss = np.array([prevalence_loss(r, sh) for r in res])
+        boot = bootstrap_delta(blocks, DELTA, share=sh)
+        rows = sorted((dict(r, size_share=sh, loss=float(loss[i]), delta=float(loss[i] - loss.min()),
+                            delta_sd=float(boot["delta_sd"][i]), p_within=float(boot["p_within"][i]))
+                       for i, r in enumerate(res)), key=lambda r: r["loss"])
+        sens = {}
+        for d in (2.0, DELTA, 8.0):
+            near = [r for r in rows if r["delta"] <= d]
+            ok = [r for r in near if r["growth_consistent"]]
+            sens[str(d)] = dict(near=len(near), consistent=len(ok), spans={k: span(ok, k) for k in FIT_KEYS})
+        # does the growth check require arrest? best Δ among growth-consistent settings at
+        # each arrest rate
+        profile = {str(a): min((r["delta"] for r in rows if r["arrest"] == a and r["growth_consistent"]),
+                               default=None) for a in grid["arrest"]}
+        near = [r for r in rows if r["delta"] <= DELTA]
+        by_share[str(sh)] = dict(
+            targets=dict(zip(TARGET_KEYS, targets(sh).tolist())), sensitivity=sens, arrest_profile=profile,
+            delta_sd_near=dict(median=float(np.median([r["delta_sd"] for r in near])),
+                               max=float(max(r["delta_sd"] for r in near))),
+            ensemble=[r for r in near if r["growth_consistent"]], top=rows[:30])
+    out.write_text(json.dumps(dict(
         grid=grid, colons=args.colons, reps=args.reps, seeds=dict(stage1=seeds1, stage2=seeds2),
-        delta=DELTA, stage1_settings=len(stage1), stage2_settings=len(res),
+        delta=DELTA, size_shares=shares, stage1_settings=len(stage1), stage2_settings=len(res),
         growth_band=GROWTH_BAND, grow_ratio=GROW_RATIO, shrink_ratio=SHRINK_RATIO,
-        delta_sd_near=dict(median=float(np.median([r["delta_sd"] for r in near])),
-                           max=float(max(r["delta_sd"] for r in near))),
-        sensitivity=sens, arrest_profile=profile, ensemble=ens, rows=res,
-        targets=dict(advanced=DATA_ADV, any=DATA_ANY)), indent=1))
+        clinical_targets=dict(advanced=DATA_ADV, any=DATA_ANY), by_share=by_share, rows=res), indent=1))
     ages0, per_colon = initiation_ages()
     print(f"{len(ages0)} pooled initiations, {per_colon:.1f} per colon by 80; "
           f"{len(stage1)} settings, {len(res)} re-scored on fresh seeds")
-    print(f"bootstrap SD of Δloss among near-optimal settings: median "
-          f"{np.median([r['delta_sd'] for r in near]):.2f}, max {max(r['delta_sd'] for r in near):.2f}")
-    for d, v in sens.items():
-        print(f"  delta {float(d):4.2f}: {v['near']:3d} fit prevalence, {v['consistent']:3d} also growth-consistent; "
-              + ", ".join(f"{k} {v['spans'][k]}" for k in FIT_KEYS))
-    print("best delta among growth-consistent settings, by arrest rate: "
-          + ", ".join(f"{a}/y: {'-' if v is None else f'{v:.2f}'}" for a, v in profile.items()))
-    for r in res[:15]:
-        print(f"{r['delta']:5.2f}±{r['delta_sd']:.2f} P{r['p_within']:.2f} {'ok ' if r['growth_consistent'] else '   '} factor "
-              f"{r['factor']:3g} sigma {r['sigma']:.2f} K {r['saturation']:5g} init x{r['multiplier']:g} "
-              f"arrest {r['arrest']:g} | adv " + " ".join(f"{r[f'advanced_{a}']:.3f}" for a in DATA_ADV)
-              + " | any " + " ".join(f"{r[f'any_{a}']:.2f}" for a in DATA_ANY)
-              + f" | grew {r['grew']:.2f} [{r['grew_ci'][0]:.2f}, {r['grew_ci'][1]:.2f}] of {r['small_followed']}")
+    for sh, b in by_share.items():
+        print(f"== advanced (≥ 10 mm) = {sh} × clinical: targets "
+              + " ".join(f"{v:.3f}" for v in b["targets"].values())
+              + f"; bootstrap SD of Δloss near the best: median {b['delta_sd_near']['median']:.2f}, "
+              f"max {b['delta_sd_near']['max']:.2f}")
+        for d, v in b["sensitivity"].items():
+            print(f"  delta {float(d):4.2f}: {v['near']:3d} fit prevalence, {v['consistent']:3d} also "
+                  "growth-consistent; " + ", ".join(f"{k} {v['spans'][k]}" for k in FIT_KEYS))
+        print("  best Δ among growth-consistent settings by arrest rate: "
+              + ", ".join(f"{a}/y {'-' if v is None else f'{v:.2f}'}" for a, v in b["arrest_profile"].items()))
+        for r in b["ensemble"][:6]:
+            print(f"  {r['delta']:5.2f}±{r['delta_sd']:.2f} P{r['p_within']:.2f} factor {r['factor']:3g} "
+                  f"sigma {r['sigma']:.2f} K {r['saturation']:5g} init x{r['multiplier']:g} arrest "
+                  f"{r['arrest']:g} | ≥10mm " + " ".join(f"{r[f'advanced_{a}']:.3f}" for a in DATA_ADV)
+                  + " | any " + " ".join(f"{r[f'any_{a}']:.2f}" for a in DATA_ANY)
+                  + f" | grew {r['grew']:.2f} [{r['grew_ci'][0]:.2f}, {r['grew_ci'][1]:.2f}] of {r['small_followed']}")
     if args.save:
-        save_fits(ens, args.out)
+        save_fits(by_share, args.primary_share, args.out)
 
 
-def save_fits(ens: list[dict], source: str) -> None:
-    """Write the ensemble to the tracked FITS file: every member by id, the best as the
-    default, and representatives spanning the initiation multiplier, growth factor and
-    arrest rate."""
-    fits = {f"E{i + 1:02d}": {k: r[k] for k in FIT_KEYS}
-            | dict(delta=round(r["delta"], 3), delta_sd=round(r["delta_sd"], 3),
-                   p_within=round(r["p_within"], 3), grew=round(r["grew"], 3),
-                   grew_ci=[round(x, 3) for x in r["grew_ci"]], growth_lesions=r["small_followed"])
-            for i, r in enumerate(ens)}
+def save_fits(by_share: dict, primary: float, source: str) -> None:
+    """Write the ensemble to the tracked FITS file: every setting that fits at one or more
+    size shares, with its Δloss at each; the best at the primary share as the default; and
+    representatives: the best at every share and the fits with the lowest and highest
+    initiation, the lowest growth factor and the lowest arrest."""
+    members: dict = {}
+    order = [str(primary)] + [sh for sh in by_share if sh != str(primary)]
+    for sh in order:
+        for r in by_share[sh]["ensemble"]:
+            k = tuple(r[x] for x in FIT_KEYS)
+            m = members.setdefault(k, {x: r[x] for x in FIT_KEYS} | dict(
+                grew=round(r["grew"], 3), grew_ci=[round(x, 3) for x in r["grew_ci"]],
+                growth_lesions=r["small_followed"], size_shares={}))
+            m["size_shares"][sh] = dict(delta=round(r["delta"], 3), delta_sd=round(r["delta_sd"], 3),
+                                        p_within=round(r["p_within"], 3))
+    best = lambda m: min(v["delta"] for v in m["size_shares"].values())  # noqa: E731
+    ranked = sorted(members.values(), key=lambda m: (str(primary) not in m["size_shares"],
+                                                      m["size_shares"].get(str(primary), {}).get("delta", best(m))))
+    fits = {f"E{i + 1:02d}": m for i, m in enumerate(ranked)}
     ids = list(fits)
-    pick = lambda key, sign: min(ids, key=lambda i: (sign * fits[i][key], fits[i]["delta"]))  # noqa: E731
-    reps = dict.fromkeys([ids[0], pick("multiplier", 1), pick("multiplier", -1),
-                          pick("factor", 1), pick("factor", -1), pick("arrest", 1)])
+    pick = lambda key, sign: min(ids, key=lambda i: (sign * fits[i][key], best(fits[i])))  # noqa: E731
+    best_at = lambda sh: min((i for i in ids if sh in fits[i]["size_shares"]),  # noqa: E731
+                             key=lambda i: fits[i]["size_shares"][sh]["delta"])
+    reps = dict.fromkeys([ids[0]] + [best_at(sh) for sh in order[1:] if by_share[sh]["ensemble"]]
+                         + [pick("multiplier", 1), pick("multiplier", -1), pick("factor", 1), pick("arrest", 1)])
     FITS.write_text(json.dumps(dict(
-        source=f"outputs/hybrid/{source} (scripts/run_hybrid.py fitgrowth)",
+        source=f"outputs/hybrid/{source} (scripts/run_hybrid.py fitgrowth)", primary_size_share=primary,
         default=ids[0], representatives=list(reps), fits=fits), indent=1))
     print(f"wrote {FITS}: {len(fits)} fits, default {ids[0]}, representatives {list(reps)}")
 
@@ -481,6 +519,14 @@ DATA_ADV = {45: 0.02, 55: 0.045, 65: 0.078, 75: 0.095}
 DATA_ANY = {45: 0.12, 55: 0.18}
 TARGET_KEYS = [f"advanced_{a}" for a in DATA_ADV] + [f"any_{a}" for a in DATA_ANY]
 TARGETS = np.array(list(DATA_ADV.values()) + list(DATA_ANY.values()))
+# The clinical advanced adenoma (Kolligs et al. 2011) is ≥ 10 mm OR high-grade dysplasia OR
+# villous / tubulovillous histology; the model has only size, so its ≥ 10 mm prevalence is
+# compared with a share of the clinical one. That share is uncertain: 76 of 248 polyps with
+# advanced histology were ≥ 10 mm in a screening cohort with measured sizes (Tsai & Strum
+# 2011; 31 %, per polyp, not per person), but 116 of 123 advanced adenomas were ≥ 10 mm at
+# CT colonography screening (Kim, Pickhardt & Taylor 2007, AJR; 94 %, lesions ≥ 6 mm only).
+# The fit runs at both ends and the midpoint; the share is assumed constant with age.
+SIZE_SHARES = (0.31, 0.6, 0.94)
 # Size mix of detected adenomas at screening age: reported, NOT fitted. The available
 # figures (Tsai & Strum 2011: 75 / 18 / 7 % of 1,361 polyps ≤ 5, 6–9, ≥ 10 mm) include
 # non-adenomatous polyps and count per patient, unlike the model's every-adenoma count; no
@@ -538,19 +584,25 @@ def agecurve(args) -> None:
             for name, fid in ids.items() if (OUT / "lesions" / f"fit_{fid}.json").exists()}
 
     ink, muted, grid = "#0b0b0b", "#52514e", "#e4e3df"
-    blues = iter(("#2a78d6", "#0d3a73", "#7fb1ec", "#4a5fc1", "#1baf7a"))
+    blues = iter(("#2a78d6", "#0d3a73", "#7fb1ec", "#4a5fc1", "#1baf7a", "#b0479a"))
     colours = {name: ("#eb6834" if name.startswith("one") else next(blues)) for name in fits}
     fig, axes = plt.subplots(1, 2, figsize=(11, 4), constrained_layout=True)
     for ax, k, data, title in ((axes[0], 0, DATA_ANY, f"Any adenoma (≥ 2 mm, ≈ {ADENOMA} crypts)"),
-                                (axes[1], 1, DATA_ADV, f"Advanced adenoma (≥ 1 cm, ≈ {ADVANCED:,} crypts)")):
+                                (axes[1], 1, DATA_ADV, f"Adenoma ≥ 1 cm (≈ {ADVANCED:,} crypts) vs clinical advanced")):
         for name, c in curves.items():
             ax.plot(ages, 100 * c[k], color=colours[name], lw=2, label=f"model, {name}")
         key = "adenoma" if k == 0 else "advanced"
         for name, rows in full.items():
             ax.plot([r["age"] for r in rows], [100 * r[key] for r in rows], "s", color=colours[name],
                     mfc="white", ms=5, label=f"full simulation, fit {ids[name]}")
+        if k == 1:      # the ≥ 10 mm share of clinical advanced adenoma (SIZE_SHARES)
+            x, y = list(data), np.array(list(data.values()))
+            ax.fill_between(x, 100 * SIZE_SHARES[0] * y, 100 * SIZE_SHARES[-1] * y, color=grid, lw=0,
+                            label=f"≥ 1 cm share of clinical ({SIZE_SHARES[0]:g}–{SIZE_SHARES[-1]:g}×)")
+            ax.plot(x, 100 * SIZE_SHARES[1] * y, ":", color=muted, lw=1.2,
+                    label=f"{SIZE_SHARES[1]:g}× clinical (primary)")
         ax.plot(list(data), [100 * v for v in data.values()], "o", color=ink, ms=7,
-                label="screening colonoscopy")
+                label="screening colonoscopy" if k == 0 else "clinical advanced adenoma")
         ax.set_title(title, fontsize=10, color=ink, loc="left")
         ax.set_xlabel("age (years)", color=muted)
         ax.set_ylabel("people with at least one, %", color=muted)
@@ -560,6 +612,9 @@ def agecurve(args) -> None:
             ax.spines[sp].set_visible(False)
         ax.tick_params(colors=muted, labelsize=8)
     axes[0].legend(fontsize=8, frameon=False, loc="upper left")
+    axes[1].set_ylim(0, 20)      # the one-growth-rate curve runs off this scale after 72
+    axes[1].legend(*[a[-3:] for a in axes[1].get_legend_handles_labels()], fontsize=8, frameon=False,
+                   loc="upper left")
     fig_path = Path("docs/figures/adenoma_age_curve.png")
     fig.savefig(fig_path, dpi=140)
     print(f"wrote {fig_path}")
@@ -661,6 +716,10 @@ def main() -> None:
     fg.add_argument("--grid", default="", help='JSON, e.g. {"factor": [2, 3], "sigma": [1.4], ...}')
     fg.add_argument("--out", default="growth_fit.json")
     fg.add_argument("--save", action="store_true", help=f"write the ensemble to {FITS}")
+    fg.add_argument("--size-share", type=float, nargs="+", default=list(SIZE_SHARES),
+                    help="shares of clinical advanced adenoma carried by size ≥ 10 mm")
+    fg.add_argument("--primary-share", type=float, default=SIZE_SHARES[1],
+                    help="share whose best fit is the default")
     sub.add_parser("pool-initiations")
     args = ap.parse_args()
     {"colon": colon, "spatial": spatial, "lesions": lesions_cmd, "advanced": advanced,
