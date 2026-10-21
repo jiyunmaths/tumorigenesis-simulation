@@ -51,7 +51,8 @@ def test_mutation_rates_follow_the_two_hit_rules():
     mp = human_mutation()
     rate = np.array([mp.gene_rates[g] for g in genotype.GENES])
     onco = np.array([g in genotype.ONCOGENES for g in genotype.GENES], np.int64)
-    args = (len(genotype.GENES), rate, onco, mp.mu, mp.loh_factor, mp.oncogene_factor,
+    args = (len(genotype.GENES), rate, onco, mp.mu, mp.loh_factor, np.zeros(len(genotype.GENES)),
+            mp.oncogene_factor,
             mp.mmr_factor, bit("MLH1", 0) | bit("MLH1", 1))
     wt = _mutation_rate(0, *args)
     expected = sum(2 * mp.mu * r for g, r in zip(genotype.GENES, rate) if g not in genotype.ONCOGENES)
@@ -186,7 +187,7 @@ def test_second_hit_rule_matches_the_agent_model(mlh1_null):
     mlh1 = bit("MLH1", 0) | bit("MLH1", 1)
     code = bit("APC", 0) | (mlh1 if mlh1_null else 0)
     niche = _mutation_rate(code, len(genotype.GENES), rate, onco, mp.mu, mp.loh_factor,
-                           mp.oncogene_factor, mp.mmr_factor, mlh1)
+                           np.zeros(len(genotype.GENES)), mp.oncogene_factor, mp.mmr_factor, mlh1)
     n, hits = 200_000, 0
     rng = np.random.default_rng(5)
     cell = genotype.wild_type(1)[0]
@@ -214,3 +215,43 @@ def test_histology_exposure_integrates_size_over_time_in_both_models():
     les.run(50)
     assert les.exposure == pytest.approx(expected)
     assert les.histology_probability() == pytest.approx(-np.expm1(-0.5 * expected))
+
+
+def test_chromosomal_instability_adds_loh_to_both_alleles():
+    """With cin, an intact tumour-suppressor allele is also lost by LOH at μ·cin·loh: both
+    alleles of a wild-type gene, and the last one on top of its usual μ·(1 + loh)."""
+    mp = human_mutation()
+    rate = np.array([1.0 if g == "SMAD4" else 0.0 for g in genotype.GENES])
+    onco = np.array([g in genotype.ONCOGENES for g in genotype.GENES], np.int64)
+    mlh1 = bit("MLH1", 0) | bit("MLH1", 1)
+    f = lambda code, cin: _mutation_rate(code, len(genotype.GENES), rate, onco, mp.mu,  # noqa: E731
+                                         mp.loh_factor, np.full(len(genotype.GENES), cin),
+                                         mp.oncogene_factor, mp.mmr_factor, mlh1)
+    assert f(0, 0.0) == pytest.approx(2 * mp.mu)
+    assert f(0, 3.0) == pytest.approx(2 * mp.mu * (1 + 3.0 * mp.loh_factor))
+    one = bit("SMAD4", 0)
+    assert f(one, 0.0) == pytest.approx(mp.mu * (1 + mp.loh_factor))
+    assert f(one, 3.0) == pytest.approx(mp.mu * (1 + 4.0 * mp.loh_factor))
+
+
+def test_chromosomal_instability_spares_mlh1():
+    """CIN inside lesions acts on TP53 and SMAD4 only: an MLH1 heterozygote in a lesion with
+    a large CIN factor still loses its last MLH1 allele at the normal rate."""
+    from tumorsim.niche_model import CIN_GENES, LesionPopulation
+    assert set(CIN_GENES) == {"TP53", "SMAD4"}
+    p = NicheModelParams(fission_per_year=0.0, adenoma_loh_factor=100.0)
+    les = LesionPopulation([0.0], p, seed=1)
+    les.run(0.25)
+    mp = p.mutation
+    rate, onco, n_genes = __import__("tumorsim.niche_model", fromlist=["_gene_tables"])._gene_tables(p)
+    cin = np.array([p.adenoma_loh_factor if g in CIN_GENES else 0.0 for g in genotype.GENES])
+    mlh1 = bit("MLH1", 0) | bit("MLH1", 1)
+    base = _mutation_rate(APC_NULL, n_genes, rate, onco, mp.mu, mp.loh_factor, np.zeros(n_genes),
+                          mp.oncogene_factor, mp.mmr_factor, mlh1)
+    with_mlh1_hit = _mutation_rate(APC_NULL | bit("MLH1", 0), n_genes, rate, onco, mp.mu, mp.loh_factor,
+                                   cin, mp.oncogene_factor, mp.mmr_factor, mlh1)
+    no_mlh1_hit = _mutation_rate(APC_NULL, n_genes, rate, onco, mp.mu, mp.loh_factor, cin,
+                                 mp.oncogene_factor, mp.mmr_factor, mlh1)
+    mlh1_rate = mp.gene_rates["MLH1"] * mp.mu
+    assert with_mlh1_hit - no_mlh1_hit == pytest.approx(mlh1_rate * (1 + mp.loh_factor) - 2 * mlh1_rate)
+    assert base < no_mlh1_hit                              # CIN does raise TP53 / SMAD4 losses

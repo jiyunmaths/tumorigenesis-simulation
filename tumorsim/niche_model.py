@@ -41,6 +41,10 @@ GENES = genotype.GENES
 G = {g: i for i, g in enumerate(GENES)}
 
 
+# Genes lost by chromosomal instability inside adenomas (arm-level losses of 17p and 18q).
+CIN_GENES = ("TP53", "SMAD4")
+
+
 def bit(gene: str, allele: int) -> int:
     return 1 << (2 * G[gene] + allele)
 
@@ -111,6 +115,15 @@ class NicheModelParams:
     # (Lieberman et al. 2008); it has no effect on growth or on the drivers.
     histology_rate_per_year: float = 0.004
     histology_size_exponent: float = 1.0
+    # Inside adenomas (LesionPopulation only), calibrated to adenoma genetics, not to cancer
+    # incidence: adenoma crypts are enlarged and proliferative throughout, so they hold far
+    # more mutating cells than a normal crypt's 7 stem cells (adenoma_mutation_factor
+    # multiplies their mutation supply), and chromosomal instability adds LOH of any intact
+    # TP53 or SMAD4 allele (17p, 18q; CIN_GENES) at adenoma_loh_factor × the normal LOH
+    # rate, not of MLH1 (MMR loss is a separate pathway). 1 and 0 leave lesion crypts
+    # mutating like normal ones.
+    adenoma_mutation_factor: float = 1.0
+    adenoma_loh_factor: float = 0.0
     # Per-allele mutation probabilities per stem-cell division, from the genome-wide rate
     # (see HUMAN_RATES_PER_YEAR). Nicholson et al.'s marker-gene rate, 4.44e-6 per
     # division, predicts 15 % of crypts with a fixed driver by age 50 (observed ≈ 1 %).
@@ -153,12 +166,15 @@ def _fitness(code, apc0, apc1, kras0, kras1, tp0, tp1, w_apc, w_kras, w_tp53):
 
 
 @njit(cache=True)
-def _mutation_rate(code, n_genes, gene_rate, onco, mu, loh, onco_f, mmr_f, mlh1_bits):
+def _mutation_rate(code, n_genes, gene_rate, onco, mu, loh, cin, onco_f, mmr_f, mlh1_bits):
     """Total per-division probability of a new hit, summed over alleles, and nothing else.
     Tumour suppressors: first allele μ·rate; once the first is hit, the second by a point
     mutation (μ·rate) or by LOH (μ·rate·loh). Oncogenes: one activating hit, μ·rate·onco_f.
     MLH1 loss multiplies point mutations, not LOH, a chromosomal event; the same rule as
-    genotype.mutate in the agent model (without its DNA-damage term)."""
+    genotype.mutate in the agent model (without its DNA-damage term). With chromosomal
+    instability `cin` (inside adenomas only; 0 elsewhere), any intact allele can also be
+    lost by LOH at μ·rate·cin[g]·loh, the first as well as the second; cin is per gene
+    (arm-level losses of 17p and 18q: TP53 and SMAD4 only)."""
     m = mmr_f if (code & mlh1_bits) == mlh1_bits else 1.0
     total = 0.0
     for g in range(n_genes):
@@ -170,17 +186,17 @@ def _mutation_rate(code, n_genes, gene_rate, onco, mu, loh, onco_f, mmr_f, mlh1_
                 total += r * onco_f
         else:
             if not a0 and not a1:
-                total += 2 * r
+                total += 2 * (r + mu * gene_rate[g] * cin[g] * loh)
             elif a0 != a1:
-                total += r + mu * gene_rate[g] * loh
+                total += r + mu * gene_rate[g] * (1 + cin[g]) * loh
     return total
 
 
 @njit(cache=True)
-def _mutate(code, n_genes, gene_rate, onco, mu, loh, onco_f, mmr_f, mlh1_bits):
+def _mutate(code, n_genes, gene_rate, onco, mu, loh, cin, onco_f, mmr_f, mlh1_bits):
     """Apply one hit, chosen in proportion to the per-allele rates."""
     m = mmr_f if (code & mlh1_bits) == mlh1_bits else 1.0
-    total = _mutation_rate(code, n_genes, gene_rate, onco, mu, loh, onco_f, mmr_f, mlh1_bits)
+    total = _mutation_rate(code, n_genes, gene_rate, onco, mu, loh, cin, onco_f, mmr_f, mlh1_bits)
     u = np.random.random() * total
     for g in range(n_genes):
         a0 = (code >> (2 * g)) & 1
@@ -193,18 +209,18 @@ def _mutate(code, n_genes, gene_rate, onco, mu, loh, onco_f, mmr_f, mlh1_bits):
                     return code | (1 << (2 * g))
         else:
             if not a0 and not a1:
-                u -= 2 * r
+                u -= 2 * (r + mu * gene_rate[g] * cin[g] * loh)
                 if u <= 0:
                     return code | (1 << (2 * g + (0 if np.random.random() < 0.5 else 1)))
             elif a0 != a1:
-                u -= r + mu * gene_rate[g] * loh
+                u -= r + mu * gene_rate[g] * (1 + cin[g]) * loh
                 if u <= 0:
                     return code | (1 << (2 * g + (1 if a0 else 0)))
     return code
 
 
 @njit(cache=True)
-def _evolve(geno, clone, years, lam, div, ring, mut_on, n_genes, gene_rate, onco, mu, loh,
+def _evolve(geno, clone, years, lam, div, ring, mut_on, n_genes, gene_rate, onco, mu, loh, cin,
             onco_f, mmr_f, mlh1_bits, apc0, apc1, kras0, kras1, tp0, tp1,
             w_apc, w_kras, w_tp53, d_apc, d_kras, d_tp53):
     """Advance every crypt by `years`, in place (exact stochastic simulation per crypt)."""
@@ -220,7 +236,7 @@ def _evolve(geno, clone, years, lam, div, ring, mut_on, n_genes, gene_rate, onco
                                       w_apc, w_kras, w_tp53)
                 mrate[j] = (div * _fitness(geno[c, j], apc0, apc1, kras0, kras1, tp0, tp1,
                                            d_apc, d_kras, d_tp53)
-                            * _mutation_rate(geno[c, j], n_genes, gene_rate, onco, mu, loh,
+                            * _mutation_rate(geno[c, j], n_genes, gene_rate, onco, mu, loh, cin,
                                              onco_f, mmr_f, mlh1_bits)) if mut_on else 0.0
                 total += w[j] + mrate[j]
             t += -np.log(np.random.random()) / total
@@ -242,7 +258,7 @@ def _evolve(geno, clone, years, lam, div, ring, mut_on, n_genes, gene_rate, onco
                     break
                 u -= w[j]
                 if u < mrate[j]:                      # a new hit in j's lineage
-                    geno[c, j] = _mutate(geno[c, j], n_genes, gene_rate, onco, mu, loh,
+                    geno[c, j] = _mutate(geno[c, j], n_genes, gene_rate, onco, mu, loh, cin,
                                          onco_f, mmr_f, mlh1_bits)
                     break
                 u -= mrate[j]
@@ -294,7 +310,8 @@ class NichePopulation:
         rate, onco, n_genes = _gene_tables(p)
         mlh1 = bit("MLH1", 0) | bit("MLH1", 1)
         args = (p.replacement_per_year, p.divisions_per_year, p.topology == "ring", mutation,
-                n_genes, rate, onco, mp.mu, mp.loh_factor, mp.oncogene_factor, mp.mmr_factor,
+                n_genes, rate, onco, mp.mu, mp.loh_factor, np.zeros(n_genes), mp.oncogene_factor,
+                mp.mmr_factor,
                 mlh1, bit("APC", 0), bit("APC", 1), bit("KRAS", 0), bit("KRAS", 1),
                 bit("TP53", 0), bit("TP53", 1), p.w_apc_null, p.w_kras, p.w_tp53_null,
                 p.div_apc_null, p.div_kras, p.div_tp53_null)
@@ -408,8 +425,11 @@ class LesionPopulation:
         p, mp = self.p, self.p.mutation
         rate, onco, n_genes = _gene_tables(p)
         mlh1 = bit("MLH1", 0) | bit("MLH1", 1)
-        args = (p.replacement_per_year, p.divisions_per_year, p.topology == "ring", True,
-                n_genes, rate, onco, mp.mu, mp.loh_factor, mp.oncogene_factor, mp.mmr_factor,
+        # inside adenomas: more mutating cells per crypt and chromosomal instability
+        args = (p.replacement_per_year, p.divisions_per_year * p.adenoma_mutation_factor,
+                p.topology == "ring", True, n_genes, rate, onco, mp.mu, mp.loh_factor,
+                np.array([p.adenoma_loh_factor if g in CIN_GENES else 0.0 for g in GENES]),
+                mp.oncogene_factor, mp.mmr_factor,
                 mlh1, bit("APC", 0), bit("APC", 1), bit("KRAS", 0), bit("KRAS", 1),
                 bit("TP53", 0), bit("TP53", 1), p.w_apc_null, p.w_kras, p.w_tp53_null,
                 p.div_apc_null, p.div_kras, p.div_tp53_null)
@@ -455,8 +475,9 @@ class LesionPopulation:
 
     def _note_events(self) -> None:
         """Record the first age at which each lesion holds a crypt with a fixed second hit."""
-        for name, mask in (("KRAS", bit("KRAS", 0)), ("TP53-/-", bit("TP53", 0) | bit("TP53", 1)),
-                           ("SMAD4-/-", bit("SMAD4", 0) | bit("SMAD4", 1))):
+        tp53, smad4 = bit("TP53", 0) | bit("TP53", 1), bit("SMAD4", 0) | bit("SMAD4", 1)
+        for name, mask in (("KRAS", bit("KRAS", 0)), ("TP53-/-", tp53), ("SMAD4-/-", smad4),
+                           ("invasive", tp53 | smad4)):     # genotype.invasive: both lost
             hit = ((self.geno & mask) == mask).all(axis=1)
             for les in np.unique(self.lesion[hit]):
                 self.first.setdefault((int(les), name), self.t)

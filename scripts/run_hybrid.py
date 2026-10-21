@@ -543,6 +543,126 @@ def lesions_cmd(args) -> None:
           f"at age 80; saved up to 10 per lesion to {out}")
 
 
+# Drivers detected in bulk adenoma DNA by size, the targets for the adenoma mutation
+# factors (inside lesions only): ras mutations in 9 % of adenomas < 1 cm and 58 % > 1 cm
+# (Vogelstein et al. 1988, NEJM 319:525; 40 sporadic adenomas, half with carcinoma foci),
+# KRAS in 31 % of non-advanced and 57.5 % of advanced adenomas (Pathol Oncol Res 2012, 164
+# polypoid adenomas; doi 10.1007/s12253-012-9547-3), so ≈ 0.2 and 0.55; and
+# allelic loss of chromosome 18q (SMAD4) in 11–13 % of early and 47 % of advanced adenomas
+# (Vogelstein et al. 1988). 17p (TP53) loss is "usually only in carcinomas" (75 %), a check.
+DATA_GENETICS = {"kras_lt10mm": 0.2, "kras_ge10mm": 0.55, "smad4_lt10mm": 0.12, "smad4_ge10mm": 0.47}
+DETECT = 0.1            # a driver is detected in bulk DNA if ≥ 10 % of the lesion's cells carry it
+
+
+def lesion_genetics(les, n) -> dict:
+    """Per adenoma (≥ 2 mm): the fraction of its stem cells carrying KRAS, any SMAD4 hit and
+    any TP53 hit (one or both alleles)."""
+    ad = np.flatnonzero(n >= ADENOMA)
+    out = dict(crypts=n[ad])
+    for g, m in (("kras", bit("KRAS", 0)), ("smad4", bit("SMAD4", 0) | bit("SMAD4", 1)),
+                 ("tp53", bit("TP53", 0) | bit("TP53", 1))):
+        cells = ((les.geno & m) != 0).sum(axis=1)
+        out[g] = np.bincount(les.lesion, weights=cells, minlength=len(n))[ad] / (n[ad] * les.p.n_stem)
+    return out
+
+
+def genetics(args) -> None:
+    """Drivers inside adenomas by size in the crypt-level lesion simulation, pooled over
+    ages 55, 65 and 75, against DATA_GENETICS; also when the first crypt in each lesion
+    lost both TP53 and SMAD4 (invasion in the agent model)."""
+    import time
+    from tumorsim.niche_model import LesionPopulation
+    fit = growth_fit(args.fit)
+    p = fit_params(fit)
+    p.adenoma_mutation_factor, p.adenoma_loh_factor = args.mutation_factor, args.loh_factor
+    rng = np.random.default_rng(args.seed)
+    start, colon_of = draw_lesions(args.colons, fit["multiplier"], rng)
+    les = LesionPopulation(start, p, seed=args.seed)
+    t0, pooled = time.time(), []
+    for age in args.ages:
+        les.run(age)
+        if age in (55, 65, 75):
+            pooled.append(lesion_genetics(les, les.sizes()))
+    pool = {k: np.concatenate([x[k] for x in pooled]) for k in pooled[0]}
+    big = pool["crypts"] >= ADVANCED
+    res = {}
+    for g in ("kras", "smad4", "tp53"):
+        hit = pool[g] >= DETECT
+        res[f"{g}_lt10mm"], res[f"{g}_ge10mm"] = float(hit[~big].mean()), float(hit[big].mean())
+    invasive = [les.first[(i, "invasive")] for i in range(len(start)) if (i, "invasive") in les.first]
+    people = len({int(colon_of[i]) for i in range(len(start)) if (i, "invasive") in les.first})
+    res.update(adenomas_lt10mm=int((~big).sum()), adenomas_ge10mm=int(big.sum()),
+               invasive_lesions_by_80=len(invasive), people_invasive_by_80=people / args.colons,
+               colons=args.colons, seconds=time.time() - t0,
+               mutation_factor=args.mutation_factor, loh_factor=args.loh_factor)
+    print(" ".join(f"{k} {v:.3g}" if isinstance(v, float) else f"{k} {v}" for k, v in res.items()))
+    dest = OUT / "genetics" / f"{args.tag or 'fit_' + (args.fit or 'default')}.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(dict(fit=fit, seed=args.seed, ages=args.ages, invasive_ages=invasive, **res)))
+
+
+# Colorectal cancer incidence before screening: SEER 1975–1979, first invasive colon or
+# rectal cancer, per 100,000 per year (Rutter et al. 2018, arXiv:1804.02090, Table 2), here
+# colon + rectum averaged over the sexes; (low, high) from their tolerance intervals.
+SEER_BANDS = {(20, 50): (6.75, 3.4, 10.1), (50, 60): (69.8, 48.2, 91.4),
+              (60, 70): (168.0, 128.8, 207.1), (70, 85): (343.5, 290.8, 403.2)}
+# Preclinical sojourn from invasion to diagnosis: Weibull with shape 5 (as in CRC-SPIN), mean
+# 2 years (CRC-SPIN posterior means 1.75 colon, 2.13 rectum; TAMACS 2.85, 95 % CI 2.15–4.3).
+SOJOURN_SHAPE, SOJOURN_MEANS = 5.0, (2.0, 3.0)
+
+
+def incidence_rates(invasion, colons: int, sojourn_mean: float, rng) -> dict:
+    """Age-specific incidence per 100,000 per year from each person's first invasion age
+    (np.inf if none): diagnosis follows after a Weibull sojourn; person-years count only
+    time alive and undiagnosed (no deaths from other causes)."""
+    from math import gamma
+    tau = sojourn_mean / gamma(1 + 1 / SOJOURN_SHAPE)
+    dx = invasion + tau * rng.weibull(SOJOURN_SHAPE, colons)
+    out = {}
+    for (lo, hi), (rate, low, high) in SEER_BANDS.items():
+        py = np.clip(np.minimum(dx, hi) - lo, 0, None).sum()
+        cases = int(((dx >= lo) & (dx < hi)).sum())
+        out[f"{lo}-{hi - 1}"] = dict(model=1e5 * cases / py, cases=cases, seer=rate, seer_low=low, seer_high=high)
+    out["cumulative_by_80"] = float((dx < 80).mean())
+    return out
+
+
+def incidence(args) -> None:
+    """Predicted colorectal cancer incidence: lesions grown crypt by crypt to 85, invasion
+    when a crypt loses both TP53 and SMAD4 on top of APC (genotype.invasive), diagnosis after
+    the preclinical sojourn; compared with SEER 1975–1979. Nothing here is fitted to it."""
+    import time
+    from tumorsim.niche_model import LesionPopulation
+    fit = growth_fit(args.fit)
+    p = fit_params(fit)
+    if args.mutation_factor is not None:
+        p.adenoma_mutation_factor = args.mutation_factor
+    if args.loh_factor is not None:
+        p.adenoma_loh_factor = args.loh_factor
+    rng = np.random.default_rng(args.seed)
+    start, colon_of = draw_lesions(args.colons, fit["multiplier"], rng)
+    t0 = time.time()
+    les = LesionPopulation(start, p, seed=args.seed)
+    les.run(85)
+    first = np.full(args.colons, np.inf)
+    for (i, ev), age in les.first.items():
+        if ev == "invasive":
+            first[colon_of[i]] = min(first[colon_of[i]], age)
+    res = dict(fit=fit, adenoma_mutation_factor=p.adenoma_mutation_factor,
+               adenoma_loh_factor=p.adenoma_loh_factor, colons=args.colons, seed=args.seed,
+               people_with_invasion_by_85=int(np.isfinite(first).sum()), seconds=time.time() - t0,
+               by_sojourn={str(m): incidence_rates(first, args.colons, m, np.random.default_rng(args.seed + 1))
+                           for m in SOJOURN_MEANS})
+    for m, r in res["by_sojourn"].items():
+        print(f"sojourn {m} y: " + "; ".join(f"{k} {v['model']:.1f} (SEER {v['seer']:.1f}, {v['cases']} cases)"
+                                             for k, v in r.items() if k != "cumulative_by_80")
+              + f"; cumulative by 80 {r['cumulative_by_80']:.3%}")
+    dest = OUT / "incidence" / f"{args.tag or 'fit_' + (args.fit or 'default')}.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(res, indent=1))
+    print(f"wrote {dest} ({res['seconds']:.0f} s)")
+
+
 def advanced(args) -> None:
     """Spatial phase for a crypt carrying APC loss and KRAS, from the lesion simulation."""
     out = OUT / "lesions"
@@ -773,6 +893,21 @@ def main() -> None:
         le.add_argument(f"--{k.replace('_', '-')}", type=float, default=None, help="override the fitted value")
     le.add_argument("--fit", default="", help=f"fit id in {FITS} (default: its default fit)")
     le.add_argument("--tag", default="", help="write outputs/hybrid/lesions/<tag>.json")
+    ge = sub.add_parser("genetics")
+    ge.add_argument("--colons", type=int, default=300)
+    ge.add_argument("--seed", type=int, default=7)
+    ge.add_argument("--fit", default="")
+    ge.add_argument("--ages", type=float, nargs="+", default=[55, 65, 75, 80])
+    ge.add_argument("--mutation-factor", type=float, default=1.0)
+    ge.add_argument("--loh-factor", type=float, default=0.0)
+    ge.add_argument("--tag", default="")
+    inc = sub.add_parser("incidence")
+    inc.add_argument("--colons", type=int, default=3000)
+    inc.add_argument("--seed", type=int, default=11)
+    inc.add_argument("--fit", default="")
+    inc.add_argument("--mutation-factor", type=float, default=None, help="default: the model's")
+    inc.add_argument("--loh-factor", type=float, default=None, help="default: the model's")
+    inc.add_argument("--tag", default="")
     ad = sub.add_parser("advanced")
     ad.add_argument("--index", type=int, required=True)
     ad.add_argument("--days", type=int, default=90)
@@ -794,7 +929,8 @@ def main() -> None:
     args = ap.parse_args()
     {"colon": colon, "spatial": spatial, "lesions": lesions_cmd, "advanced": advanced,
      "summary": summary, "agecurve": agecurve, "fitgrowth": fitgrowth,
-     "pool-initiations": pool_initiations}[args.cmd](args)
+     "pool-initiations": pool_initiations, "genetics": genetics,
+     "incidence": incidence}[args.cmd](args)
 
 
 if __name__ == "__main__":
