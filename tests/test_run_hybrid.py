@@ -43,49 +43,67 @@ def test_tracked_default_fit_is_complete_and_matches_the_model_defaults():
     assert set(rh.FIT_KEYS) <= set(fit)
     p = NicheModelParams()
     assert (p.apc_fission_factor, p.apc_fission_sigma, p.lesion_saturation_crypts,
-            p.lesion_arrest_per_year) == (fit["factor"], fit["sigma"], fit["saturation"], fit["arrest"])
+            p.lesion_arrest_per_year, p.histology_rate_per_year, p.histology_size_exponent) == (
+        fit["factor"], fit["sigma"], fit["saturation"], fit["arrest"], fit["hist_rate"], fit["hist_beta"])
     for fid in rh.json.loads(rh.FITS.read_text())["representatives"]:
         assert set(rh.FIT_KEYS) <= set(rh.growth_fit(fid))
 
 
-def test_block_prevalence_averages_to_the_prevalence_over_all_colons():
-    rng = np.random.default_rng(3)
-    start, colon_of = rh.draw_lesions(500, 1.0, rng)
-    S = {a: rng.integers(0, 3 * rh.ADVANCED, len(start)) for a in (45, 55, 65, 75)}
-    S.update({rh.SCREEN_AGE: S[55], rh.SCREEN_AGE + rh.FOLLOW_UP_Y: S[55]})
-    r = rh.size_and_growth(S, colon_of, 500)
-    assert rh.block_prevalence(S, colon_of, 500).mean(0) == pytest.approx([r[k] for k in rh.TARGET_KEYS])
+def test_block_values_give_the_clinical_endpoint_and_histology_by_largest_adenoma():
+    """Ten colons: colon 0 has one 3 mm adenoma with exposure x, colon 1 one ≥ 10 mm
+    adenoma with exposure y, the rest nothing. Clinical advanced counts colon 1 for sure and
+    colon 0 with probability 1 − exp(−r·x); histology is read by largest adenoma."""
+    colons, r, x, y = 10, 0.05, 2.0, 6.0
+    colon_of = np.array([0, 1])
+    sizes = np.array([rh.crypts(3), rh.ADVANCED + 1])
+    ages = set(rh.DATA_ADV) | set(rh.DATA_ANY) | set(rh.HIST_AGE_WEIGHTS)
+    S = {a: sizes for a in ages}
+    E = {a: np.array([x, y]) for a in ages}
+    v = rh.block_values(S, E, colon_of, colons, [r]).mean(0)[0]
+    out = dict(zip(rh.TARGET_KEYS, rh.readout(v)))
+    p0, p1 = -np.expm1(-r * x), -np.expm1(-r * y)
+    for a in rh.DATA_ADV:
+        assert out[f"advanced_{a}"] == pytest.approx((p0 + 1) / colons)
+    for a in rh.DATA_ANY:
+        assert out[f"any_{a}"] == pytest.approx(2 / colons)
+    assert out["hist_le5mm"] == pytest.approx(p0)
+    assert out["hist_ge10mm"] == pytest.approx(p1)
+    assert out["hist_6to9mm"] == 0
 
 
-def test_bootstrap_measures_the_loss_of_averaged_prevalence():
-    """Every block is off by one tolerance, up or down at random: each block's own loss is
-    6, so per-block losses do not vary at all, but the loss of the averaged prevalence does
-    (≈ 6·χ²₁/40, SD ≈ 0.2), and the bootstrap must see that."""
-    tol = 0.3 * rh.TARGETS + 0.005
+def test_bootstrap_measures_the_loss_of_averaged_readouts():
+    """Every block's prevalences are off by one tolerance, up or down at random (histology
+    exact): each block's own loss is 6, so per-block losses do not vary at all, but the loss
+    of the averaged read-outs does (≈ 6·χ²₁/40, SD ≈ 0.2), and the bootstrap must see that."""
+    t = rh.TARGETS[:rh.N_PREV]
+    tol = 0.3 * t + 0.005
     rng = np.random.default_rng(0)
-    blocks = rh.TARGETS + tol * rng.choice([-1, 1], (40, 6))
-    assert np.std(rh.prevalence_loss(blocks)) < 1e-9
-    boot = rh.bootstrap_delta(np.stack([blocks, np.tile(rh.TARGETS, (40, 1))]), 4.0)
+    nh = len(rh.HIST_DATA)
+    hist = np.tile(np.concatenate([rh.TARGETS[rh.N_PREV:], np.ones(nh)]), (40, 1))
+    noisy = np.hstack([t + tol * rng.choice([-1, 1], (40, rh.N_PREV)), hist])
+    exact = np.hstack([np.tile(t, (40, 1)), hist])
+    assert np.std(rh.calibration_loss(rh.readout(noisy))) < 1e-9
+    boot = rh.bootstrap_delta(np.stack([noisy, exact]), 4.0)
     assert 0.1 < boot["loss_sd"][0] < 0.5
     assert boot["loss_sd"][1] < 1e-9 and boot["p_within"][1] == 1.0     # the exact fit
 
 
-def test_size_share_scales_only_the_advanced_targets():
-    t = rh.targets(0.31)
-    n = len(rh.DATA_ADV)
-    assert t[:n] == pytest.approx(0.31 * np.array(list(rh.DATA_ADV.values())))
-    assert t[n:] == pytest.approx(list(rh.DATA_ANY.values()))
+def test_histology_scale_changes_only_the_histology_targets():
+    t = rh.targets(2.0)
+    assert t[:rh.N_PREV] == pytest.approx(rh.TARGETS[:rh.N_PREV])
+    assert t[rh.N_PREV:] == pytest.approx(2 * rh.TARGETS[rh.N_PREV:])
     r = dict(zip(rh.TARGET_KEYS, t))
-    assert rh.prevalence_loss(r, 0.31) == pytest.approx(0.0)
-    assert rh.prevalence_loss(r, 1.0) > 10
+    assert rh.calibration_loss(r, 2.0) == pytest.approx(0.0)
+    assert rh.calibration_loss(r, 1.0) > 10
 
 
 def test_fit_creates_its_output_directory_before_computing(tmp_path, monkeypatch):
     """A fresh checkout has no outputs/; the fit must not lose hours of work at the end."""
     monkeypatch.setattr(rh, "OUT", tmp_path / "absent" / "hybrid")
-    args = rh.argparse.Namespace(out="sub/fit.json", save=False, size_share=[0.6], colons=40, reps=2,
-                                 workers=1, primary_share=0.6,
+    args = rh.argparse.Namespace(out="sub/fit.json", save=False, hist_scale=[1.0], colons=40, reps=2,
+                                 workers=1, primary_scale=1.0,
                                  grid='{"factor": [30], "sigma": [0.5], "saturation": [30000], '
-                                      '"multiplier": [0.25], "arrest": [0.1]}')
+                                      '"multiplier": [0.25], "arrest": [0.1], "hist_rate": [0.01], '
+                                      '"hist_beta": [1.0]}')
     rh.fitgrowth(args)
     assert (tmp_path / "absent" / "hybrid" / "sub" / "fit.json").stat().st_size > 0

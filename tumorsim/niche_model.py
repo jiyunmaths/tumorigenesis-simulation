@@ -84,26 +84,33 @@ class NicheModelParams:
     # later corrected to 0.009 per year; the adenoma value was not re-estimated).
     # Variable and saturating lesion growth: each lesion draws its own factor, log-normal
     # with median apc_fission_factor and spread apc_fission_sigma, and fission slows as the
-    # lesion grows, by 1 / (1 + crypts / lesion_saturation_crypts). The three were fitted
-    # to screening prevalence by age decade (adenomas ≥ 10 mm against 0.31–0.94 × the
-    # clinical advanced-adenoma prevalence of 2, 4.5, 7.8, 9.5 % in the 40s–70s; any adenoma
-    # 12 and 18 % in the 40s and 50s) jointly with an initiation multiplier (4 here),
-    # keeping only settings whose 6–9 mm adenomas grow at a rate consistent with repeat CT
-    # colonography (a band, 28–54 %, not a target). The data do NOT pin these values down:
-    # an ensemble of 24 settings, factor 3–30 and initiation ×0.125–8, fits as well
-    # (configs/lesion_fits.json, whose default fit E01, best at a 0.6 share, these are;
+    # lesion grows, by 1 / (1 + crypts / lesion_saturation_crypts). The three were fitted,
+    # with arrest, the histology hazard below and an initiation multiplier (1 here), to the
+    # clinical advanced-adenoma prevalence (2, 4.5, 7.8, 9.5 % in the 40s–70s), any-adenoma
+    # prevalence (12 and 18 % in the 40s and 50s) and advanced histology by largest
+    # adenoma, keeping only settings whose 6–9 mm adenomas grow at a rate consistent with
+    # repeat CT colonography (a band, 28–54 %, not a target). The data do NOT pin these
+    # values down: an ensemble of 65 settings, factor 3–30 and initiation ×0.125–8, fits as
+    # well (configs/lesion_fits.json, whose default fit E01 these are;
     # docs/human_calibration.md, scripts/run_hybrid.py fitgrowth). One fixed
     # factor (20) gave 0 % adenomas at 50 and 93 % at 80.
-    apc_fission_factor: float = 20.0
-    apc_fission_sigma: float = 0.5
-    lesion_saturation_crypts: float = 30_000.0
+    apc_fission_factor: float = 3.0
+    apc_fission_sigma: float = 1.4
+    lesion_saturation_crypts: float = 3_000.0
     # Lesion arrest: at this rate per year a growing lesion stops its APC-driven extra
-    # fission for good and drifts at the normal crypt rate (mean growth period 5 years).
-    # Whether it is needed depends on the ≥ 10 mm share of clinical advanced adenoma: fits
-    # without arrest pass at a 0.94 share but not at 0.6 or 0.31. Of the grid values tested,
+    # fission for good and drifts at the normal crypt rate (mean growth period 10 years).
+    # Favoured, not established: with histology fitted, the best fit without arrest is at
+    # Δloss 5.9 (outside the heuristic cutoff of 4, inside 8); of the grid values tested,
     # 0.025–0.2 per year are accepted and 0.4 is not (grid values, not biological bounds).
     # 0: lesions never arrest.
-    lesion_arrest_per_year: float = 0.2
+    lesion_arrest_per_year: float = 0.1
+    # Advanced histology (high-grade dysplasia or villous change), phenomenological: a
+    # lesion of n crypts gains it for good at histology_rate_per_year · (n /
+    # HISTOLOGY_REF_CRYPTS)^histology_size_exponent per year. Fitted with growth to the
+    # clinical advanced-adenoma prevalence and to advanced histology by largest adenoma
+    # (Lieberman et al. 2008); it has no effect on growth or on the drivers.
+    histology_rate_per_year: float = 0.004
+    histology_size_exponent: float = 1.0
     # Per-allele mutation probabilities per stem-cell division, from the genome-wide rate
     # (see HUMAN_RATES_PER_YEAR). Nicholson et al.'s marker-gene rate, 4.44e-6 per
     # division, predicts 15 % of crypts with a fixed driver by age 50 (observed ≈ 1 %).
@@ -244,6 +251,11 @@ def _evolve(geno, clone, years, lam, div, ring, mut_on, n_genes, gene_rate, onco
 @njit(cache=True)
 def _seed(s):
     np.random.seed(s)
+
+
+# Reference size for the histology hazard: a 6 mm adenoma at 1.5 × 10⁴ crypts per cm²
+# (scripts/run_hybrid.py crypts()).
+HISTOLOGY_REF_CRYPTS = 4_241
 
 
 def lesion_boost(factor, apc_fraction, size, arrested, saturation):
@@ -390,6 +402,7 @@ class LesionPopulation:
         self.lesion = np.empty(0, np.int64)
         self.t = 0.0
         self.first = {}                       # (lesion, event) -> age first seen
+        self.exposure = np.zeros(len(self.start))  # histology exposure, as in lesion_sizes
 
     def run(self, until: float, step: float = 0.25) -> None:
         p, mp = self.p, self.p.mutation
@@ -411,6 +424,9 @@ class LesionPopulation:
             if len(self.geno):
                 _evolve(self.geno, self.clone, dt, *args)
                 self._fission(dt)
+                n = self.sizes()
+                held = n > 0
+                self.exposure[held] += dt * (n[held] / HISTOLOGY_REF_CRYPTS) ** p.histology_size_exponent
             self.t += dt
             self._note_events()
 
@@ -449,13 +465,21 @@ class LesionPopulation:
         """Crypts per lesion (0 for lesions lost or not yet started)."""
         return np.bincount(self.lesion, minlength=len(self.start))
 
+    def histology_probability(self) -> np.ndarray:
+        """Probability that each lesion has gained advanced histology by now."""
+        return -np.expm1(-self.p.histology_rate_per_year * self.exposure)
+
 
 def lesion_sizes(start_ages, ages, p: NicheModelParams | None = None, seed: int = 0,
-                 dt: float = 0.05) -> np.ndarray:
+                 dt: float = 0.05, exposure_exponents=None):
     """Lesion sizes (crypts) at each of `ages`, from the size process alone: a birth–death
     process per lesion with births (fissions) at f·a_i/(1 + n/K) per crypt and losses at f
     per crypt, as in LesionPopulation but without the stem cells inside the crypts. Fast
-    enough to fit the growth parameters; returns an (len(ages), lesions) array."""
+    enough to fit the growth parameters; returns an (len(ages), lesions) array.
+
+    With `exposure_exponents` (β values) it also returns each lesion's histology exposure
+    ∫ (n / HISTOLOGY_REF_CRYPTS)^β dt up to each age, shape (len(ages), len(β), lesions):
+    the lesion has advanced histology with probability 1 − exp(−rate · exposure)."""
     p = p or NicheModelParams()
     rng = np.random.default_rng(seed)
     start = np.asarray(start_ages, float)
@@ -463,7 +487,9 @@ def lesion_sizes(start_ages, ages, p: NicheModelParams | None = None, seed: int 
     f, K = p.fission_per_year, p.lesion_saturation_crypts
     n = np.zeros(len(start), np.int64)
     arrested = np.zeros(len(start), bool)
-    out, t = [], 0.0
+    betas = None if exposure_exponents is None else np.asarray(exposure_exponents, float)[:, None]
+    E = None if betas is None else np.zeros((len(betas), len(start)))
+    out, exp_out, t = [], [], 0.0
     for age in ages:
         while t < age - 1e-9:
             h = min(dt, age - t)
@@ -474,6 +500,11 @@ def lesion_sizes(start_ages, ages, p: NicheModelParams | None = None, seed: int 
             n[live] += rng.poisson(np.minimum(n[live] * birth * h, 1e7))
             n[live] = np.minimum(n[live], 10_000_000)       # a lesion cannot outgrow the colon
             n[live] -= rng.binomial(n[live], -np.expm1(-f * h))
+            if E is not None:
+                held = n > 0
+                E[:, held] += h * (n[held] / HISTOLOGY_REF_CRYPTS) ** betas
             t += h
         out.append(n.copy())
-    return np.array(out)
+        if E is not None:
+            exp_out.append(E.copy())
+    return np.array(out) if E is None else (np.array(out), np.array(exp_out))

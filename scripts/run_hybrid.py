@@ -162,12 +162,13 @@ def draw_lesions(colons: int, multiplier: float, rng) -> tuple[np.ndarray, np.nd
     return start, np.repeat(np.arange(colons), counts)
 
 
-FIT_KEYS = ("factor", "sigma", "saturation", "multiplier", "arrest")
+FIT_KEYS = ("factor", "sigma", "saturation", "multiplier", "arrest", "hist_rate", "hist_beta")
 
 
 def growth_fit(name: str = "") -> dict:
-    """A complete fitted parameter set (growth, arrest and initiation multiplier) from the
-    tracked FITS file that `fitgrowth --save` writes: the default fit, or a named one."""
+    """A complete fitted parameter set (growth, arrest, histology and initiation multiplier)
+    from the tracked FITS file that `fitgrowth --save` writes: the default fit, or a named
+    one."""
     d = json.loads(FITS.read_text())
     return dict(d["fits"][name or d["default"]])
 
@@ -175,7 +176,9 @@ def growth_fit(name: str = "") -> dict:
 def fit_params(fit: dict) -> NicheModelParams:
     return NicheModelParams(apc_fission_factor=fit["factor"], apc_fission_sigma=fit["sigma"],
                             lesion_saturation_crypts=fit["saturation"],
-                            lesion_arrest_per_year=fit["arrest"])
+                            lesion_arrest_per_year=fit["arrest"],
+                            histology_rate_per_year=fit["hist_rate"],
+                            histology_size_exponent=fit["hist_beta"])
 
 
 def size_and_growth(S: dict, colon_of, colons: int) -> dict:
@@ -183,9 +186,7 @@ def size_and_growth(S: dict, colon_of, colons: int) -> dict:
     out = {}
     prev = lambda m: np.bincount(colon_of[m], minlength=colons).astype(bool).mean()  # noqa: E731
     for a in DATA_ADV:
-        out[f"advanced_{a}"] = prev(S[a] >= ADVANCED)
-    for a in DATA_ANY:
-        out[f"any_{a}"] = prev(S[a] >= ADENOMA)
+        out[f"ge10mm_{a}"] = prev(S[a] >= ADVANCED)
     n = S[SCREEN_AGE]                                 # size mix of detected adenomas
     det = n >= ADENOMA
     for k, (lo, hi) in SIZE_CLASSES.items():
@@ -215,106 +216,152 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 
 
 BLOCKS_PER_REP = 10     # colon blocks per replicate, the units of the bootstrap
+N_PREV = 6              # prevalence read-outs: clinical advanced at 4 ages, any adenoma at 2
 
 
-def targets(share: float = 1.0) -> np.ndarray:
-    """Model-scale targets in TARGET_KEYS order: the model's advanced read-out is size
-    ≥ 10 mm alone, so it is compared with `share` × the clinical advanced prevalence
-    (SIZE_SHARES); any-adenoma targets are unchanged."""
-    return TARGETS * np.array([share] * len(DATA_ADV) + [1.0] * len(DATA_ANY))
+def targets(scale: float = 1.0) -> np.ndarray:
+    """Targets in TARGET_KEYS order, with the histology targets scaled by `scale`
+    (HIST_SCALES: pathologists differ in how often they call villous change)."""
+    return TARGETS * np.array([1.0] * N_PREV + [scale] * len(HIST_DATA))
 
 
-def prevalence_loss(r, share: float = 1.0) -> float | np.ndarray:
-    """Squared misfit to screening prevalence, each target with an assumed tolerance
-    0.3·t + 0.005 (cohort spread and the crypt-count conversion). Takes a read-out dict or
-    an array of prevalence vectors (last axis in TARGET_KEYS order)."""
+def calibration_loss(r, scale: float = 1.0) -> float | np.ndarray:
+    """Squared misfit to the targets (clinical advanced and any-adenoma prevalence by age,
+    advanced histology by largest adenoma), each with an assumed tolerance 0.3·t + 0.005.
+    Takes a read-out dict or an array of read-out vectors (last axis in TARGET_KEYS order)."""
     p = np.array([r[k] for k in TARGET_KEYS]) if isinstance(r, dict) else np.asarray(r)
-    t = targets(share)
+    t = targets(scale)
     loss = (((p - t) / (0.3 * t + 0.005)) ** 2).sum(-1)
     return float(loss) if np.ndim(loss) == 0 else loss
 
 
-def block_prevalence(S: dict, colon_of, colons: int) -> np.ndarray:
-    """Prevalence of each target in BLOCKS_PER_REP equal blocks of colons; their mean is the
-    prevalence over all colons. Shape (blocks, targets)."""
-    hits = []
-    for k in TARGET_KEYS:
-        kind, age = k.split("_")
-        m = S[int(age)] >= (ADVANCED if kind == "advanced" else ADENOMA)
-        hits.append(np.bincount(colon_of[m], minlength=colons).astype(bool))
-    return np.array(hits, float).T.reshape(BLOCKS_PER_REP, -1, len(TARGET_KEYS)).mean(1)
+def readout(v) -> np.ndarray:
+    """Read-outs in TARGET_KEYS order from (averaged) block values: the prevalences as they
+    are, then advanced histology per class as age-weighted numerator over denominator."""
+    v = np.asarray(v)
+    nh = len(HIST_DATA)
+    num, den = v[..., N_PREV:N_PREV + nh], v[..., N_PREV + nh:]
+    return np.concatenate([v[..., :N_PREV], num / np.maximum(den, 1e-12)], axis=-1)
+
+
+def block_values(S: dict, E: dict, colon_of, colons: int, rates) -> np.ndarray:
+    """Per block of colons and histology rate, shape (BLOCKS_PER_REP, rates, 12): clinical
+    advanced prevalence (a lesion ≥ 10 mm, or any adenoma with advanced histology) at
+    DATA_ADV ages, any adenoma at DATA_ANY ages, then the numerator and denominator of
+    advanced histology by largest adenoma, weighted by HIST_AGE_WEIGHTS. E[age] holds each
+    lesion's histology exposure for one β; histology is averaged exactly, not drawn: a
+    person whose adenomas have total exposure x has advanced histology with probability
+    1 − exp(−rate · x)."""
+    H = np.asarray(rates, float)[None, :]
+    blocks = lambda x: x.reshape(BLOCKS_PER_REP, -1, *x.shape[1:]).mean(1)  # noqa: E731
+    cols, nh = [], len(HIST_DATA)
+    num, den = np.zeros((BLOCKS_PER_REP, H.size, nh)), np.zeros((BLOCKS_PER_REP, H.size, nh))
+    for a in sorted(set(DATA_ADV) | set(HIST_AGE_WEIGHTS)):
+        n = S[a]
+        ad = n >= ADENOMA
+        hist = -np.expm1(-np.bincount(colon_of[ad], weights=E[a][ad], minlength=colons)[:, None] * H)
+        big = np.bincount(colon_of[n >= ADVANCED], minlength=colons) > 0
+        if a in DATA_ADV:
+            cols.append(blocks(np.where(big[:, None], 1.0, hist)))
+        if a in HIST_AGE_WEIGHTS:
+            largest = np.zeros(colons)
+            np.maximum.at(largest, colon_of[ad], n[ad])
+            for j, (lo, hi) in enumerate(HIST_CLASSES.values()):
+                inside = (largest >= lo) & (largest < hi)
+                num[:, :, j] += HIST_AGE_WEIGHTS[a] * blocks(hist * inside[:, None])
+                den[:, :, j] += HIST_AGE_WEIGHTS[a] * blocks(np.repeat(inside[:, None], H.size, 1).astype(float))
+    for a in DATA_ANY:
+        anyad = np.bincount(colon_of[S[a] >= ADENOMA], minlength=colons) > 0
+        cols.append(np.repeat(blocks(anyad.astype(float))[:, None], H.size, 1))
+    return np.concatenate([np.stack(cols, -1), num, den], -1)
 
 
 def _fit_setting(job) -> list[dict]:
-    """One growth setting: prevalence read-outs for every initiation multiplier and the
-    pooled growth of 6–9 mm lesions. Lesions are drawn at the largest multiplier and
-    thinned for the others (thinning a Poisson count by m / m_max gives Poisson at m), so
-    all multipliers share lesions; growth is per lesion and does not depend on the
-    multiplier, so it pools every lesion of every replicate."""
+    """One growth setting: read-outs for every initiation multiplier, histology exponent
+    and histology rate, and the pooled growth of 6–9 mm lesions. Lesions are drawn at the
+    largest multiplier and thinned for the others (thinning a Poisson count by m / m_max
+    gives Poisson at m), so all multipliers share lesions; growth is per lesion and does
+    not depend on the multiplier, so it pools every lesion of every replicate. Histology
+    does not change sizes, so every (β, rate) reuses the same lesions."""
     from tumorsim.niche_model import lesion_sizes
-    (factor, sigma, sat, arrest), mults, colons, seeds = job
+    (factor, sigma, sat, arrest), mults, betas, rates, colons, seeds, keep_blocks = job
     p = NicheModelParams(apc_fission_factor=factor, apc_fission_sigma=sigma,
                          lesion_saturation_crypts=sat, lesion_arrest_per_year=arrest)
-    ages = tuple(sorted(set(DATA_ADV) | set(DATA_ANY) | {SCREEN_AGE, SCREEN_AGE + FOLLOW_UP_Y}))
+    ages = tuple(sorted(set(DATA_ADV) | set(DATA_ANY) | set(HIST_AGE_WEIGHTS)
+                        | {SCREEN_AGE, SCREEN_AGE + FOLLOW_UP_Y}))
     mmax, growth = max(mults), np.zeros(3, int)
-    reads, blocks = {m: [] for m in mults}, {m: [] for m in mults}
+    reads = {m: [] for m in mults}
+    vals = {(m, b): [] for m in mults for b in range(len(betas))}
     for seed in seeds:
         rng = np.random.default_rng(seed)
         start, colon_of = draw_lesions(colons, mmax, rng)
         u = rng.random(len(start))
-        S = dict(zip(ages, lesion_sizes(start, ages, p, seed=seed + 10_000)))
+        S_all, E_all = lesion_sizes(start, ages, p, seed=seed + 10_000, exposure_exponents=betas)
+        S = dict(zip(ages, S_all))
         growth += growth_counts(S)
         for m in mults:
             k = u < m / mmax
             Sk = {a: v[k] for a, v in S.items()}
             reads[m].append(size_and_growth(Sk, colon_of[k], colons))
-            blocks[m].append(block_prevalence(Sk, colon_of[k], colons))
+            for b in range(len(betas)):
+                Ek = {a: E_all[i, b, k] for i, a in enumerate(ages)}
+                vals[(m, b)].append(block_values(Sk, Ek, colon_of[k], colons, rates))
     grew, shrank, n = (int(x) for x in growth)
     rows = []
     for m in mults:
-        r = {k: float(np.mean([x[k] for x in reads[m]])) for k in reads[m][0]
-             if k not in ("grew", "shrank", "small_followed")}
-        rows.append(dict(factor=factor, sigma=sigma, saturation=sat, multiplier=m, arrest=arrest,
-                         blocks=np.concatenate(blocks[m]),
-                         grew=grew / max(n, 1), grew_ci=wilson(grew, n), shrank=shrank / max(n, 1),
-                         small_followed=n, **r))
+        r0 = {k: float(np.mean([x[k] for x in reads[m]])) for k in reads[m][0]
+              if k not in ("grew", "shrank", "small_followed")}
+        for b, beta in enumerate(betas):
+            V = np.concatenate(vals[(m, b)])                     # (blocks, rates, 12)
+            R = readout(V.mean(0))
+            for h, rate in enumerate(rates):
+                row = dict(factor=factor, sigma=sigma, saturation=sat, multiplier=m, arrest=arrest,
+                           hist_rate=rate, hist_beta=beta, grew=grew / max(n, 1), grew_ci=wilson(grew, n),
+                           shrank=shrank / max(n, 1), small_followed=n, **r0,
+                           **dict(zip(TARGET_KEYS, R[h].tolist())))
+                if keep_blocks:
+                    row["blocks"] = V[:, h, :].astype(np.float32)
+                rows.append(row)
     return rows
 
 
 # Heuristic loss cutoff: about one target off by two tolerances more than the best setting.
-# The tolerances are assumed, not measured, and settings are whole five-parameter points, so
+# The tolerances are assumed, not measured, and settings are whole parameter points, so
 # this is not a confidence region; results are shown at other cutoffs too.
 DELTA = 4.0
 BOOTSTRAP = 1000
 
 
 def bootstrap_delta(blocks: np.ndarray, delta: float, draws: int = BOOTSTRAP, seed: int = 0,
-                    share: float = 1.0) -> dict:
+                    scale: float = 1.0, chunk: int = 50) -> dict:
     """Simulation uncertainty of each setting's loss and Δloss. `blocks` is (settings,
-    blocks, targets) of block prevalences; all settings share seeds, so each draw resamples
-    the same blocks for every setting, recomputes the loss of the averaged prevalence and
-    subtracts that draw's minimum over settings."""
+    blocks, values) of block values (block_values); all settings share seeds, so each draw
+    resamples the same blocks for every setting, recomputes the loss of the averaged
+    read-outs and subtracts that draw's minimum over settings. Draws run in chunks to bound
+    memory."""
     rng = np.random.default_rng(seed)
     nb = blocks.shape[1]
     w = np.array([np.bincount(rng.integers(nb, size=nb), minlength=nb) for _ in range(draws)]) / nb
-    loss = prevalence_loss(np.einsum("dk,skt->dst", w, blocks), share)  # (draws, settings)
+    loss = np.concatenate([calibration_loss(readout(np.einsum("dk,skt->dst", w[i:i + chunk], blocks)), scale)
+                           for i in range(0, draws, chunk)])               # (draws, settings)
     d = loss - loss.min(axis=1, keepdims=True)
     return dict(loss_sd=loss.std(0), delta_sd=d.std(0), p_within=(d <= delta).mean(0))
 
 
 def fitgrowth(args) -> None:
-    """Grid fit of growth (factor, spread, saturation), lesion arrest and the initiation
-    multiplier to screening prevalence by decade, with the fast size model, then the growth
-    of 6–9 mm adenomas on repeat CT colonography as a consistency filter.
+    """Grid fit of growth (factor, spread, saturation), lesion arrest, the advanced-histology
+    hazard (rate and size exponent) and the initiation multiplier, with the fast size
+    model, to clinical advanced and any-adenoma prevalence by decade and to advanced
+    histology by largest adenoma; the growth of 6–9 mm adenomas on repeat CT colonography
+    is a consistency filter.
 
-    The model's advanced read-out (≥ 10 mm) is fitted to each share in SIZE_SHARES of the
-    clinical advanced prevalence in turn. Stage 1 scores the whole grid; stage 2 re-scores,
-    on fresh seeds, every setting within 3·DELTA of the stage-1 minimum at any share, so
-    selection does not reuse the noise it selected on. At each share a setting fits
-    prevalence if its loss is within the heuristic DELTA of the stage-2 minimum; it is
-    consistent with growth if the 95 % interval of its pooled growth fraction overlaps
-    GROWTH_BAND. Simulation noise in loss and Δloss comes from a block bootstrap
-    (bootstrap_delta), and the ensemble is shown at other cutoffs too."""
+    The histology targets are fitted at each scale in HIST_SCALES in turn. Stage 1 scores
+    the whole grid; stage 2 re-scores, on fresh seeds, every growth setting with a row
+    within 3·DELTA of the stage-1 minimum at any scale, so selection does not reuse the
+    noise it selected on. At each scale a setting fits if its loss is within the heuristic
+    DELTA of the stage-2 minimum; it is consistent with growth if the 95 % interval of its
+    pooled growth fraction overlaps GROWTH_BAND. Simulation noise in loss and Δloss comes
+    from a block bootstrap (bootstrap_delta), and the ensemble is shown at other cutoffs."""
     import itertools
     import multiprocessing
     from concurrent.futures import ProcessPoolExecutor
@@ -324,110 +371,118 @@ def fitgrowth(args) -> None:
     if args.save:
         FITS.parent.mkdir(parents=True, exist_ok=True)
         FITS.touch()
-    shares = tuple(args.size_share)
+    scales = tuple(args.hist_scale)
     grid = json.loads(args.grid) if args.grid else dict(
         factor=(3, 6, 12, 20, 30, 50), sigma=(0.25, 0.5, 1.0, 1.4), saturation=(800, 3000, 30000),
-        multiplier=(0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0), arrest=(0.0, 0.025, 0.05, 0.1, 0.2, 0.4))
+        multiplier=(0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0), arrest=(0.0, 0.025, 0.05, 0.1, 0.2, 0.4),
+        hist_rate=tuple(0.001 * 2 ** k for k in range(10)), hist_beta=(0.0, 0.5, 1.0, 1.5, 2.0))
     settings = list(itertools.product(*(grid[k] for k in ("factor", "sigma", "saturation", "arrest"))))
-    mults = tuple(grid["multiplier"])
     key = lambda r: (r["factor"], r["sigma"], r["saturation"], r["arrest"])  # noqa: E731
 
-    def run(sets, seeds):
-        jobs = [(g, mults, args.colons, seeds) for g in sets]
+    def run(sets, seeds, keep_blocks):
+        jobs = [(g, tuple(grid["multiplier"]), tuple(grid["hist_beta"]), tuple(grid["hist_rate"]),
+                 args.colons, seeds, keep_blocks) for g in sets]
         # spawn, not fork: the parent has numba threads, and forking those can deadlock
         with ProcessPoolExecutor(args.workers, mp_context=multiprocessing.get_context("spawn")) as ex:
             return [r for rows in ex.map(_fit_setting, jobs) for r in rows]
 
     seeds1 = tuple(11 + k for k in range(args.reps))
     seeds2 = tuple(111 + k for k in range(args.reps))
-    stage1 = run(settings, seeds1)
+    stage1 = run(settings, seeds1, False)
     cand = set()
-    for sh in shares:
-        loss1 = np.array([prevalence_loss(r, sh) for r in stage1])
+    for sc in scales:
+        loss1 = calibration_loss(np.array([[r[k] for k in TARGET_KEYS] for r in stage1]), sc)
         cand |= {key(r) for r, l in zip(stage1, loss1) if l <= loss1.min() + 3 * DELTA}
-    res = run(sorted(cand), seeds2)
-    blocks = np.array([r.pop("blocks") for r in res])
+    n_stage1 = len(stage1)
+    del stage1
+    res = run(sorted(cand), seeds2, True)
     consistent = lambda r: r["grew_ci"][1] >= GROWTH_BAND[0] and r["grew_ci"][0] <= GROWTH_BAND[1]  # noqa: E731
     for r in res:
         r["growth_consistent"] = consistent(r)
+    vec = np.array([[r[k] for k in TARGET_KEYS] for r in res])
     span = lambda rows, k: (min(r[k] for r in rows), max(r[k] for r in rows)) if rows else None  # noqa: E731
-    by_share = {}
-    for sh in shares:
-        loss = np.array([prevalence_loss(r, sh) for r in res])
-        boot = bootstrap_delta(blocks, DELTA, share=sh)
-        rows = sorted((dict(r, size_share=sh, loss=float(loss[i]), delta=float(loss[i] - loss.min()),
-                            delta_sd=float(boot["delta_sd"][i]), p_within=float(boot["p_within"][i]))
-                       for i, r in enumerate(res)), key=lambda r: r["loss"])
+    by_scale, keep = {}, set()
+    for sc in scales:
+        loss = calibration_loss(vec, sc)
+        idx = np.flatnonzero(loss <= loss.min() + 3 * DELTA)   # the bootstrap's minimum lies here
+        keep |= set(idx.tolist())
+        boot = bootstrap_delta(np.array([res[i]["blocks"] for i in idx]), DELTA, scale=sc)
+        rows = sorted((dict({k: v for k, v in res[i].items() if k != "blocks"}, hist_scale=sc,
+                            loss=float(loss[i]), delta=float(loss[i] - loss.min()),
+                            delta_sd=float(boot["delta_sd"][j]), p_within=float(boot["p_within"][j]))
+                       for j, i in enumerate(idx)), key=lambda r: r["loss"])
         sens = {}
         for d in (2.0, DELTA, 8.0):
             near = [r for r in rows if r["delta"] <= d]
             ok = [r for r in near if r["growth_consistent"]]
             sens[str(d)] = dict(near=len(near), consistent=len(ok), spans={k: span(ok, k) for k in FIT_KEYS})
-        # does the growth check require arrest? best Δ among growth-consistent settings at
-        # each arrest rate
         profile = {str(a): min((r["delta"] for r in rows if r["arrest"] == a and r["growth_consistent"]),
                                default=None) for a in grid["arrest"]}
         near = [r for r in rows if r["delta"] <= DELTA]
-        by_share[str(sh)] = dict(
-            targets=dict(zip(TARGET_KEYS, targets(sh).tolist())), sensitivity=sens, arrest_profile=profile,
+        by_scale[str(sc)] = dict(
+            targets=dict(zip(TARGET_KEYS, targets(sc).tolist())), sensitivity=sens, arrest_profile=profile,
             delta_sd_near=dict(median=float(np.median([r["delta_sd"] for r in near])),
                                max=float(max(r["delta_sd"] for r in near))),
             ensemble=[r for r in near if r["growth_consistent"]], top=rows[:30])
     out.write_text(json.dumps(dict(
         grid=grid, colons=args.colons, reps=args.reps, seeds=dict(stage1=seeds1, stage2=seeds2),
-        delta=DELTA, size_shares=shares, stage1_settings=len(stage1), stage2_settings=len(res),
-        growth_band=GROWTH_BAND, grow_ratio=GROW_RATIO, shrink_ratio=SHRINK_RATIO,
-        clinical_targets=dict(advanced=DATA_ADV, any=DATA_ANY), by_share=by_share, rows=res), indent=1))
+        delta=DELTA, hist_scales=scales, stage1_rows=n_stage1, stage2_rows=len(res),
+        stage2_settings=len(cand), growth_band=GROWTH_BAND, grow_ratio=GROW_RATIO,
+        shrink_ratio=SHRINK_RATIO, data=dict(advanced=DATA_ADV, any=DATA_ANY, histology=HIST_DATA),
+        by_scale=by_scale,
+        rows_near=[{k: v for k, v in res[i].items() if k != "blocks"} for i in sorted(keep)]), indent=1))
     ages0, per_colon = initiation_ages()
-    print(f"{len(ages0)} pooled initiations, {per_colon:.1f} per colon by 80; "
-          f"{len(stage1)} settings, {len(res)} re-scored on fresh seeds")
-    for sh, b in by_share.items():
-        print(f"== advanced (≥ 10 mm) = {sh} × clinical: targets "
-              + " ".join(f"{v:.3f}" for v in b["targets"].values())
+    print(f"{len(ages0)} pooled initiations, {per_colon:.1f} per colon by 80; {n_stage1} rows, "
+          f"{len(cand)} growth settings ({len(res)} rows) re-scored on fresh seeds")
+    for sc, b in by_scale.items():
+        print(f"== histology targets × {sc}: " + " ".join(f"{v:.3f}" for v in b["targets"].values())
               + f"; bootstrap SD of Δloss near the best: median {b['delta_sd_near']['median']:.2f}, "
               f"max {b['delta_sd_near']['max']:.2f}")
         for d, v in b["sensitivity"].items():
-            print(f"  delta {float(d):4.2f}: {v['near']:3d} fit prevalence, {v['consistent']:3d} also "
+            print(f"  delta {float(d):4.2f}: {v['near']:4d} fit, {v['consistent']:4d} also "
                   "growth-consistent; " + ", ".join(f"{k} {v['spans'][k]}" for k in FIT_KEYS))
         print("  best Δ among growth-consistent settings by arrest rate: "
               + ", ".join(f"{a}/y {'-' if v is None else f'{v:.2f}'}" for a, v in b["arrest_profile"].items()))
         for r in b["ensemble"][:6]:
             print(f"  {r['delta']:5.2f}±{r['delta_sd']:.2f} P{r['p_within']:.2f} factor {r['factor']:3g} "
                   f"sigma {r['sigma']:.2f} K {r['saturation']:5g} init x{r['multiplier']:g} arrest "
-                  f"{r['arrest']:g} | ≥10mm " + " ".join(f"{r[f'advanced_{a}']:.3f}" for a in DATA_ADV)
+                  f"{r['arrest']:g} hist {r['hist_rate']:.3g}·(n/6mm)^{r['hist_beta']:g} | adv "
+                  + " ".join(f"{r[f'advanced_{a}']:.3f}" for a in DATA_ADV)
                   + " | any " + " ".join(f"{r[f'any_{a}']:.2f}" for a in DATA_ANY)
+                  + " | hist " + " ".join(f"{r[f'hist_{k}']:.3f}" for k in HIST_DATA)
+                  + f" | ≥10mm " + " ".join(f"{r[f'ge10mm_{a}']:.3f}" for a in DATA_ADV)
                   + f" | grew {r['grew']:.2f} [{r['grew_ci'][0]:.2f}, {r['grew_ci'][1]:.2f}] of {r['small_followed']}")
     if args.save:
-        save_fits(by_share, args.primary_share, args.out)
+        save_fits(by_scale, args.primary_scale, args.out)
 
 
-def save_fits(by_share: dict, primary: float, source: str) -> None:
+def save_fits(by_scale: dict, primary: float, source: str) -> None:
     """Write the ensemble to the tracked FITS file: every setting that fits at one or more
-    size shares, with its Δloss at each; the best at the primary share as the default; and
-    representatives: the best at every share and the fits with the lowest and highest
+    histology scales, with its Δloss at each; the best at the primary scale as the default;
+    and representatives: the best at every scale and the fits with the lowest and highest
     initiation, the lowest growth factor and the lowest arrest."""
     members: dict = {}
-    order = [str(primary)] + [sh for sh in by_share if sh != str(primary)]
-    for sh in order:
-        for r in by_share[sh]["ensemble"]:
+    order = [str(primary)] + [sc for sc in by_scale if sc != str(primary)]
+    for sc in order:
+        for r in by_scale[sc]["ensemble"]:
             k = tuple(r[x] for x in FIT_KEYS)
             m = members.setdefault(k, {x: r[x] for x in FIT_KEYS} | dict(
                 grew=round(r["grew"], 3), grew_ci=[round(x, 3) for x in r["grew_ci"]],
-                growth_lesions=r["small_followed"], size_shares={}))
-            m["size_shares"][sh] = dict(delta=round(r["delta"], 3), delta_sd=round(r["delta_sd"], 3),
+                growth_lesions=r["small_followed"], hist_scales={}))
+            m["hist_scales"][sc] = dict(delta=round(r["delta"], 3), delta_sd=round(r["delta_sd"], 3),
                                         p_within=round(r["p_within"], 3))
-    best = lambda m: min(v["delta"] for v in m["size_shares"].values())  # noqa: E731
-    ranked = sorted(members.values(), key=lambda m: (str(primary) not in m["size_shares"],
-                                                      m["size_shares"].get(str(primary), {}).get("delta", best(m))))
+    best = lambda m: min(v["delta"] for v in m["hist_scales"].values())  # noqa: E731
+    ranked = sorted(members.values(), key=lambda m: (str(primary) not in m["hist_scales"],
+                                                      m["hist_scales"].get(str(primary), {}).get("delta", best(m))))
     fits = {f"E{i + 1:02d}": m for i, m in enumerate(ranked)}
     ids = list(fits)
     pick = lambda key, sign: min(ids, key=lambda i: (sign * fits[i][key], best(fits[i])))  # noqa: E731
-    best_at = lambda sh: min((i for i in ids if sh in fits[i]["size_shares"]),  # noqa: E731
-                             key=lambda i: fits[i]["size_shares"][sh]["delta"])
-    reps = dict.fromkeys([ids[0]] + [best_at(sh) for sh in order[1:] if by_share[sh]["ensemble"]]
+    best_at = lambda sc: min((i for i in ids if sc in fits[i]["hist_scales"]),  # noqa: E731
+                             key=lambda i: fits[i]["hist_scales"][sc]["delta"])
+    reps = dict.fromkeys([ids[0]] + [best_at(sc) for sc in order[1:] if by_scale[sc]["ensemble"]]
                          + [pick("multiplier", 1), pick("multiplier", -1), pick("factor", 1), pick("arrest", 1)])
     FITS.write_text(json.dumps(dict(
-        source=f"outputs/hybrid/{source} (scripts/run_hybrid.py fitgrowth)", primary_size_share=primary,
+        source=f"outputs/hybrid/{source} (scripts/run_hybrid.py fitgrowth)", primary_hist_scale=primary,
         default=ids[0], representatives=list(reps), fits=fits), indent=1))
     print(f"wrote {FITS}: {len(fits)} fits, default {ids[0]}, representatives {list(reps)}")
 
@@ -454,10 +509,14 @@ def lesions_cmd(args) -> None:
                                     for i in range(len(start))])
         per_colon_any = lambda m: float(np.mean([m[colon_of == c].any()             # noqa: E731
                                                  for c in range(args.colons)]))
+        ad = sizes >= ADENOMA                 # expected clinical advanced, as in block_values
+        expo = np.bincount(colon_of[ad], weights=les.exposure[ad], minlength=args.colons)
+        big = np.bincount(colon_of[sizes >= ADVANCED], minlength=args.colons) > 0
+        clinical = np.where(big, 1.0, -np.expm1(-fit["hist_rate"] * expo))
         rows.append(dict(age=age, crypts=int(sizes.sum()),
                          adenoma=per_colon_any(sizes >= ADENOMA),
                          adenomas_per_person=float((sizes >= ADENOMA).sum() / args.colons),
-                         advanced=per_colon_any(sizes >= ADVANCED),
+                         advanced=float(clinical.mean()), ge10mm=float(big.mean()),
                          kras=per_colon_any(ev("KRAS")), tp53=per_colon_any(ev("TP53-/-")),
                          smad4=per_colon_any(ev("SMAD4-/-"))))
         print(f"age {age}: " + ", ".join(f"{k} {v:.3g}" for k, v in rows[-1].items() if k != "age"),
@@ -514,19 +573,29 @@ def advanced(args) -> None:
 # Screening colonoscopy, sex-averaged prevalence by age decade (docs/human_calibration.md):
 # advanced adenoma 40s ≈ 2 % (Korean, Israeli, US cohorts), 50s ≈ 4.5 % (Ferlitsch et al.
 # 2011; Bavarian screening 55–59), 60s ≈ 7.8 %, 70s ≈ 9.5 % (Bavarian screening, PLoS ONE
-# 2011, 180,904 screening colonoscopies); any adenoma 40s ≈ 12 %, 50s ≈ 18 %.
+# 2011, 180,904 screening colonoscopies); any adenoma 40s ≈ 12 %, 50s ≈ 18 %. Advanced is
+# the clinical endpoint (Kolligs et al. 2011): ≥ 10 mm OR high-grade dysplasia OR villous /
+# tubulovillous histology; the model computes it from size and its histology hazard.
 DATA_ADV = {45: 0.02, 55: 0.045, 65: 0.078, 75: 0.095}
 DATA_ANY = {45: 0.12, 55: 0.18}
-TARGET_KEYS = [f"advanced_{a}" for a in DATA_ADV] + [f"any_{a}" for a in DATA_ANY]
-TARGETS = np.array(list(DATA_ADV.values()) + list(DATA_ANY.values()))
-# The clinical advanced adenoma (Kolligs et al. 2011) is ≥ 10 mm OR high-grade dysplasia OR
-# villous / tubulovillous histology; the model has only size, so its ≥ 10 mm prevalence is
-# compared with a share of the clinical one. That share is uncertain: 76 of 248 polyps with
-# advanced histology were ≥ 10 mm in a screening cohort with measured sizes (Tsai & Strum
-# 2011; 31 %, per polyp, not per person), but 116 of 123 advanced adenomas were ≥ 10 mm at
-# CT colonography screening (Kim, Pickhardt & Taylor 2007, AJR; 94 %, lesions ≥ 6 mm only).
-# The fit runs at both ends and the midpoint; the share is assumed constant with age.
-SIZE_SHARES = (0.31, 0.6, 0.94)
+# Advanced histology (villous / tubulovillous or high-grade dysplasia) by the size of a
+# person's largest polyp (Lieberman et al. 2008, Gastroenterology 135:1100; 13,992
+# average-risk screening colonoscopies, Table 3a). Among people with an adenoma, leaving
+# out serrated lesions (another pathway) and cancers from numerators and denominators:
+# 1–5 mm 45 / 1,862, 6–9 mm 62 / 794, ≥ 10 mm 249 / 737. The model reads the same thing
+# per person, by largest adenoma, pooled over ages with the cohort's age bands.
+HIST_CLASSES = {"le5mm": (ADENOMA, crypts(5.5)), "6to9mm": (crypts(5.5), ADVANCED),
+                "ge10mm": (ADVANCED, np.inf)}
+HIST_DATA = {"le5mm": 45 / 1862, "6to9mm": 62 / 794, "ge10mm": 249 / 737}
+HIST_AGE_WEIGHTS = {45: 1075, 55: 6770, 65: 3877, 75: 1884 + 386}   # screened per age band
+# Villous change is read inconsistently between pathologists (Tsai & Strum 2011 report
+# advanced histology in 10 % of ≤ 5 mm and 27 % of 6–9 mm polyps; Butterly et al. 2006 in
+# 1.7 % of ≤ 4 mm and 10.1 % of 5–10 mm adenomas), so the histology targets are also fitted
+# at half and twice these values.
+HIST_SCALES = (0.5, 1.0, 2.0)
+TARGET_KEYS = ([f"advanced_{a}" for a in DATA_ADV] + [f"any_{a}" for a in DATA_ANY]
+               + [f"hist_{k}" for k in HIST_DATA])
+TARGETS = np.array(list(DATA_ADV.values()) + list(DATA_ANY.values()) + list(HIST_DATA.values()))
 # Size mix of detected adenomas at screening age: reported, NOT fitted. The available
 # figures (Tsai & Strum 2011: 75 / 18 / 7 % of 1,361 polyps ≤ 5, 6–9, ≥ 10 mm) include
 # non-adenomatous polyps and count per patient, unlike the model's every-adenoma count; no
@@ -565,9 +634,11 @@ def agecurve(args) -> None:
     ids = {}
     for fid in reps:
         f = growth_fit(fid)
-        name = (f"fit {fid}: factor {f['factor']:g}, initiation ×{f['multiplier']:g}, "
-                f"arrest {f['arrest']:g}/y")
+        name = (f"fit {fid}: factor {f['factor']:g}, init ×{f['multiplier']:g}, "
+                f"arrest {f['arrest']:g}/y, histology {f['hist_rate']:g}/y")
         fits[name], ids[name] = (fit_params(f), f["multiplier"]), fid
+    rates = {name: p.histology_rate_per_year for name, (p, _) in fits.items()}
+    rates[next(iter(fits))] = 0.0                     # the one-rate curve: size only
     curves = {}
     for name, (p, mult) in fits.items():
         any_c, adv_c = [], []
@@ -575,10 +646,17 @@ def agecurve(args) -> None:
             rng = np.random.default_rng(100 + rep_)
             C = 300
             start, colon = draw_lesions(C, mult, rng)
-            S = lesion_sizes(start, ages, p, seed=200 + rep_)
+            S, E = lesion_sizes(start, ages, p, seed=200 + rep_,
+                                exposure_exponents=[p.histology_size_exponent])
             prev = lambda m: np.bincount(colon[m], minlength=C).astype(bool).mean()   # noqa: E731
             any_c.append([prev(s >= ADENOMA) for s in S])
-            adv_c.append([prev(s >= ADVANCED) for s in S])
+            adv = []
+            for s, e in zip(S, E[:, 0]):              # clinical: ≥ 10 mm or advanced histology
+                ad = s >= ADENOMA
+                expo = np.bincount(colon[ad], weights=e[ad], minlength=C)
+                big = np.bincount(colon[s >= ADVANCED], minlength=C) > 0
+                adv.append(np.where(big, 1.0, -np.expm1(-rates[name] * expo)).mean())
+            adv_c.append(adv)
         curves[name] = (np.mean(any_c, 0), np.mean(adv_c, 0))
     full = {name: json.loads((OUT / "lesions" / f"fit_{fid}.json").read_text())["by_age"]
             for name, fid in ids.items() if (OUT / "lesions" / f"fit_{fid}.json").exists()}
@@ -588,21 +666,15 @@ def agecurve(args) -> None:
     colours = {name: ("#eb6834" if name.startswith("one") else next(blues)) for name in fits}
     fig, axes = plt.subplots(1, 2, figsize=(11, 4), constrained_layout=True)
     for ax, k, data, title in ((axes[0], 0, DATA_ANY, f"Any adenoma (≥ 2 mm, ≈ {ADENOMA} crypts)"),
-                                (axes[1], 1, DATA_ADV, f"Adenoma ≥ 1 cm (≈ {ADVANCED:,} crypts) vs clinical advanced")):
+                                (axes[1], 1, DATA_ADV, "Advanced adenoma (≥ 1 cm, high-grade dysplasia or villous)")):
         for name, c in curves.items():
             ax.plot(ages, 100 * c[k], color=colours[name], lw=2, label=f"model, {name}")
         key = "adenoma" if k == 0 else "advanced"
         for name, rows in full.items():
             ax.plot([r["age"] for r in rows], [100 * r[key] for r in rows], "s", color=colours[name],
                     mfc="white", ms=5, label=f"full simulation, fit {ids[name]}")
-        if k == 1:      # the ≥ 10 mm share of clinical advanced adenoma (SIZE_SHARES)
-            x, y = list(data), np.array(list(data.values()))
-            ax.fill_between(x, 100 * SIZE_SHARES[0] * y, 100 * SIZE_SHARES[-1] * y, color=grid, lw=0,
-                            label=f"≥ 1 cm share of clinical ({SIZE_SHARES[0]:g}–{SIZE_SHARES[-1]:g}×)")
-            ax.plot(x, 100 * SIZE_SHARES[1] * y, ":", color=muted, lw=1.2,
-                    label=f"{SIZE_SHARES[1]:g}× clinical (primary)")
         ax.plot(list(data), [100 * v for v in data.values()], "o", color=ink, ms=7,
-                label="screening colonoscopy" if k == 0 else "clinical advanced adenoma")
+                label="screening colonoscopy")
         ax.set_title(title, fontsize=10, color=ink, loc="left")
         ax.set_xlabel("age (years)", color=muted)
         ax.set_ylabel("people with at least one, %", color=muted)
@@ -612,9 +684,7 @@ def agecurve(args) -> None:
             ax.spines[sp].set_visible(False)
         ax.tick_params(colors=muted, labelsize=8)
     axes[0].legend(fontsize=8, frameon=False, loc="upper left")
-    axes[1].set_ylim(0, 20)      # the one-growth-rate curve runs off this scale after 72
-    axes[1].legend(*[a[-3:] for a in axes[1].get_legend_handles_labels()], fontsize=8, frameon=False,
-                   loc="upper left")
+    axes[1].set_ylim(0, 20)      # the one-growth-rate curve (size only) runs off this scale
     fig_path = Path("docs/figures/adenoma_age_curve.png")
     fig.savefig(fig_path, dpi=140)
     print(f"wrote {fig_path}")
@@ -699,8 +769,8 @@ def main() -> None:
     le.add_argument("--colons", type=int, default=100)
     le.add_argument("--apc-fission", type=float, default=6.0)
     le.add_argument("--seed", type=int, default=0)
-    for k in ("factor", "sigma", "saturation", "multiplier", "arrest"):
-        le.add_argument(f"--{k}", type=float, default=None, help="override the fitted value")
+    for k in FIT_KEYS:
+        le.add_argument(f"--{k.replace('_', '-')}", type=float, default=None, help="override the fitted value")
     le.add_argument("--fit", default="", help=f"fit id in {FITS} (default: its default fit)")
     le.add_argument("--tag", default="", help="write outputs/hybrid/lesions/<tag>.json")
     ad = sub.add_parser("advanced")
@@ -716,10 +786,10 @@ def main() -> None:
     fg.add_argument("--grid", default="", help='JSON, e.g. {"factor": [2, 3], "sigma": [1.4], ...}')
     fg.add_argument("--out", default="growth_fit.json")
     fg.add_argument("--save", action="store_true", help=f"write the ensemble to {FITS}")
-    fg.add_argument("--size-share", type=float, nargs="+", default=list(SIZE_SHARES),
-                    help="shares of clinical advanced adenoma carried by size ≥ 10 mm")
-    fg.add_argument("--primary-share", type=float, default=SIZE_SHARES[1],
-                    help="share whose best fit is the default")
+    fg.add_argument("--hist-scale", type=float, nargs="+", default=list(HIST_SCALES),
+                    help="scales of the advanced-histology targets")
+    fg.add_argument("--primary-scale", type=float, default=1.0,
+                    help="histology scale whose best fit is the default")
     sub.add_parser("pool-initiations")
     args = ap.parse_args()
     {"colon": colon, "spatial": spatial, "lesions": lesions_cmd, "advanced": advanced,

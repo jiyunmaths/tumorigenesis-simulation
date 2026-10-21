@@ -198,3 +198,19 @@ def test_second_hit_rule_matches_the_agent_model(mlh1_null):
     expected = mp.mu * ((mp.mmr_factor if mlh1_null else 1.0) + mp.loh_factor)
     assert niche == pytest.approx(expected)
     assert hits / n == pytest.approx(expected, rel=4 / np.sqrt(expected * n))
+
+
+def test_histology_exposure_integrates_size_over_time_in_both_models():
+    """Without fission a lesion stays one crypt, so its exposure is (age − start)·(1/ref)^β
+    in the fast model and in the crypt-level lesion simulation."""
+    from tumorsim.niche_model import HISTOLOGY_REF_CRYPTS, LesionPopulation, lesion_sizes
+    p = NicheModelParams(fission_per_year=0.0, histology_size_exponent=1.0, histology_rate_per_year=0.5)
+    start = [10.0, 30.0]
+    expected = (50 - np.array(start)) / HISTOLOGY_REF_CRYPTS
+    _, E = lesion_sizes(start, (50,), p, exposure_exponents=[0.0, 1.0])
+    assert E[0, 0] == pytest.approx(50 - np.array(start), abs=0.06)      # one 0.05-year step
+    assert E[0, 1] == pytest.approx(expected, rel=0.01)
+    les = LesionPopulation(start, p)
+    les.run(50)
+    assert les.exposure == pytest.approx(expected)
+    assert les.histology_probability() == pytest.approx(-np.expm1(-0.5 * expected))
