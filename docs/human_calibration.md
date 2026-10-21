@@ -342,23 +342,28 @@ everything below is from that second stage.
 | Growth factor (Δ ≤ 4, consistent) | 3–20 | 3–30 | 3–20 |
 | Initiation multiplier | ×4–8 | ×0.125–4 | ×0.125–8 |
 | Arrest per year | 0.1 | 0.05–0.2 | 0–0.2 |
+| (grid values tested) | | | 0, 0.025, 0.05, 0.1, 0.2, 0.4 |
 | Best consistent Δ with no arrest | 13.6 | 6.9 | 3.4 |
 | Best consistent Δ at 0.4 per year | 11.7 | 18.8 | 24.3 |
 
 * **Growth and initiation are not separable.** At every share, fits span up to a 10-fold
   range of growth factor and up to a 64-fold range of initiation: fast growth from few
-  lesions fits as well as slow growth from many. The top of the initiation range (×8) is
-  the edge of the grid, so higher initiation is not excluded. An earlier claim that the
+  lesions fits as well as slow growth from many. All ranges in the table are among the
+  grid values accepted, not biological bounds, and several reach the edge of the grid, so
+  values beyond it are not excluded: initiation ×0.125 and ×8, growth factor 3, spread
+  0.25 and 1.4, and saturation 3 × 10⁴. An earlier claim that the
   data pin initiation at ×1 came from fitting the size mix as if it were an adenoma-only
   target and is withdrawn.
 * **Whether lesions must stop growing depends on the advanced endpoint.** If nearly all
   clinical advanced adenomas are ≥ 10 mm (0.94), a fit without arrest passes (Δ = 3.4,
   factor 6, initiation ×0.25), as in the previous fit. At 0.6 the best no-arrest fit is at
   Δ = 6.9 and at 0.31 at Δ = 13.6, outside the cutoff: the fewer advanced adenomas are
-  large, the more lesions must stop short of 10 mm. Arrest at 0.4 per year (2.5 years of
-  growth) fails at every share, so arrest, if present, is 0.05–0.2 per year. These data do
-  not establish arrest; they tie it to the size share, which needs per-person size and
-  histology data to pin down.
+  large, the more lesions must stop short of 10 mm. Among the grid values tested (0, 0.025,
+  0.05, 0.1, 0.2, 0.4 per year), the accepted positive arrest rates are 0.025–0.2 per year
+  (0.025 only at 0.94, in E11 and E22); 0.4 per year (2.5 years of growth) fails at every
+  share. That is a statement about the tested values, not a biological bound: rates
+  between grid points were not tried. These data do not establish arrest; they tie it to
+  the size share, which needs per-person size and histology data to pin down.
 * **The growth data constrain growth, and conflict with prevalence at low shares.** The
   settings that fit prevalence best let lesions saturate or vary so much that only 8–17 %
   of 6–9 mm adenomas still grow, below the band; they are excluded. At 0.31 no setting
@@ -412,7 +417,9 @@ handed over in earlier runs).
   selective removal, or lesion counts per person by age.
 * The cutoff is heuristic. A coverage statement would need a likelihood for the screening
   data (cohort sizes and between-cohort spread) and profiling over nuisance parameters.
-* Initiation ×8 is the edge of the grid.
+* Accepted fits reach the edges of the grid (initiation ×0.125 and ×8, growth factor 3,
+  spread 0.25 and 1.4, saturation 3 × 10⁴), so the ensemble's ranges are lower bounds on
+  the true spread.
 * Regression is not modelled: 28 % of all 6–9 mm polyps shrank on CT colonography, and no
   model lesion shrinks that much in 2.3 years. Part of that may be measurement variability.
 * The niche model omits the agent model's DNA-damage term on point mutations; damage is

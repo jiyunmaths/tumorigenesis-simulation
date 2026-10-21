@@ -100,7 +100,8 @@ class NicheModelParams:
     # Lesion arrest: at this rate per year a growing lesion stops its APC-driven extra
     # fission for good and drifts at the normal crypt rate (mean growth period 5 years).
     # Whether it is needed depends on the ≥ 10 mm share of clinical advanced adenoma: fits
-    # without arrest pass at a 0.94 share but not at 0.6 or 0.31; 0.4 per year never fits.
+    # without arrest pass at a 0.94 share but not at 0.6 or 0.31. Of the grid values tested,
+    # 0.025–0.2 per year are accepted and 0.4 is not (grid values, not biological bounds).
     # 0: lesions never arrest.
     lesion_arrest_per_year: float = 0.2
     # Per-allele mutation probabilities per stem-cell division, from the genome-wide rate
