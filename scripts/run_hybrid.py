@@ -131,6 +131,7 @@ def colon(args) -> None:
 # ---------------------------------------------------------------- lesions
 INITIATIONS = Path("configs/lesion_initiations.json")
 FITS = Path("configs/lesion_fits.json")
+GENETICS = Path("configs/adenoma_genetics.json")     # inside-adenoma factors per fit
 
 
 def initiation_ages() -> tuple[np.ndarray, float]:
@@ -635,10 +636,12 @@ def incidence(args) -> None:
     from tumorsim.niche_model import LesionPopulation
     fit = growth_fit(args.fit)
     p = fit_params(fit)
-    if args.mutation_factor is not None:
-        p.adenoma_mutation_factor = args.mutation_factor
-    if args.loh_factor is not None:
-        p.adenoma_loh_factor = args.loh_factor
+    fid = args.fit or json.loads(FITS.read_text())["default"]
+    cal = json.loads(GENETICS.read_text())["fits"].get(fid, {})
+    p.adenoma_mutation_factor = (args.mutation_factor if args.mutation_factor is not None
+                                 else cal.get("adenoma_mutation_factor", p.adenoma_mutation_factor))
+    p.adenoma_loh_factor = (args.loh_factor if args.loh_factor is not None
+                            else cal.get("adenoma_loh_factor", p.adenoma_loh_factor))
     rng = np.random.default_rng(args.seed)
     start, colon_of = draw_lesions(args.colons, fit["multiplier"], rng)
     t0 = time.time()
@@ -648,7 +651,8 @@ def incidence(args) -> None:
     for (i, ev), age in les.first.items():
         if ev == "invasive":
             first[colon_of[i]] = min(first[colon_of[i]], age)
-    res = dict(fit=fit, adenoma_mutation_factor=p.adenoma_mutation_factor,
+    res = dict(first_invasion=[None if np.isinf(x) else float(x) for x in first],
+               fit=fit, adenoma_mutation_factor=p.adenoma_mutation_factor,
                adenoma_loh_factor=p.adenoma_loh_factor, colons=args.colons, seed=args.seed,
                people_with_invasion_by_85=int(np.isfinite(first).sum()), seconds=time.time() - t0,
                by_sojourn={str(m): incidence_rates(first, args.colons, m, np.random.default_rng(args.seed + 1))
@@ -661,6 +665,49 @@ def incidence(args) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(json.dumps(res, indent=1))
     print(f"wrote {dest} ({res['seconds']:.0f} s)")
+
+
+def incidence_summary(args) -> None:
+    """Pool incidence runs (outputs/hybrid/incidence/<tag>/*.json), print the comparison
+    with SEER and draw docs/figures/crc_incidence.png."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    runs = [json.loads(f.read_text()) for f in sorted((OUT / "incidence" / args.tag).glob("*.json"))]
+    first = np.array([np.inf if x is None else x for r in runs for x in r["first_invasion"]])
+    n = len(first)
+    res = {str(m): incidence_rates(first, n, m, np.random.default_rng(1)) for m in SOJOURN_MEANS}
+    print(f"{n} people from {len(runs)} runs; invasion by 80 {np.mean(first < 80):.3%}")
+    for m, r in res.items():
+        print(f"sojourn {m} y: " + "; ".join(f"{k} {v['model']:.1f} [{v['cases']}] (SEER {v['seer']:.1f})"
+                                             for k, v in r.items() if k != "cumulative_by_80"))
+    (OUT / "incidence" / f"{args.tag}.json").write_text(json.dumps(dict(people=n, runs=len(runs), by_sojourn=res), indent=1))
+    ink, muted, grid = "#0b0b0b", "#52514e", "#e4e3df"
+    bands = list(SEER_BANDS)
+    mid = np.array([(lo + hi) / 2 for lo, hi in bands])
+    fig, ax = plt.subplots(figsize=(6.4, 4), constrained_layout=True)
+    seer = np.array([v[0] for v in SEER_BANDS.values()])
+    err = np.array([[v[0] - v[1] for v in SEER_BANDS.values()], [v[2] - v[0] for v in SEER_BANDS.values()]])
+    ax.errorbar(mid, seer, yerr=err, fmt="o", color=ink, ms=7, capsize=3, label="SEER 1975–79 (before screening)")
+    for (m, r), c, off in zip(res.items(), ("#2a78d6", "#0d3a73"), (-0.8, 0.8)):
+        vals = [r[f"{lo}-{hi - 1}"] for lo, hi in bands]
+        y = np.array([v["model"] for v in vals])
+        se = np.array([v["model"] / np.sqrt(max(v["cases"], 1)) for v in vals])   # Poisson
+        ax.errorbar(mid + off, y, yerr=se, fmt="s", mfc="white", color=c, ms=6, capsize=3,
+                    label=f"model, predicted (sojourn {float(m):g} y)")
+    ax.set_yscale("log")
+    ax.set_xticks(mid, [f"{lo}–{hi - 1}" for lo, hi in bands])
+    ax.set_xlabel("age (years)", color=muted)
+    ax.set_ylabel("colorectal cancer per 100,000 per year", color=muted)
+    ax.set_title("Predicted incidence (not fitted) vs SEER", fontsize=10, color=ink, loc="left")
+    ax.grid(True, color=grid, lw=0.8, which="both")
+    ax.set_axisbelow(True)
+    for sp in ("top", "right"):
+        ax.spines[sp].set_visible(False)
+    ax.tick_params(colors=muted, labelsize=8)
+    ax.legend(fontsize=8, frameon=False, loc="upper left")
+    fig.savefig("docs/figures/crc_incidence.png", dpi=140)
+    print("wrote docs/figures/crc_incidence.png")
 
 
 def advanced(args) -> None:
@@ -905,9 +952,11 @@ def main() -> None:
     inc.add_argument("--colons", type=int, default=3000)
     inc.add_argument("--seed", type=int, default=11)
     inc.add_argument("--fit", default="")
-    inc.add_argument("--mutation-factor", type=float, default=None, help="default: the model's")
-    inc.add_argument("--loh-factor", type=float, default=None, help="default: the model's")
+    inc.add_argument("--mutation-factor", type=float, default=None, help=f"default: from {GENETICS}")
+    inc.add_argument("--loh-factor", type=float, default=None, help=f"default: from {GENETICS}")
     inc.add_argument("--tag", default="")
+    isum = sub.add_parser("incidence-summary")
+    isum.add_argument("--tag", required=True, help="folder under outputs/hybrid/incidence")
     ad = sub.add_parser("advanced")
     ad.add_argument("--index", type=int, required=True)
     ad.add_argument("--days", type=int, default=90)
@@ -930,7 +979,7 @@ def main() -> None:
     {"colon": colon, "spatial": spatial, "lesions": lesions_cmd, "advanced": advanced,
      "summary": summary, "agecurve": agecurve, "fitgrowth": fitgrowth,
      "pool-initiations": pool_initiations, "genetics": genetics,
-     "incidence": incidence}[args.cmd](args)
+     "incidence": incidence, "incidence-summary": incidence_summary}[args.cmd](args)
 
 
 if __name__ == "__main__":

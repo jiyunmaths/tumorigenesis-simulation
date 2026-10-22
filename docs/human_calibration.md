@@ -458,47 +458,88 @@ earlier runs).
 * The agent model's spatial phase lasts 90 days and has no crypt fission, so it shows
   each lesion's immediate fate, not years of adenoma growth.
 
-## Toward a cancer endpoint (in progress)
+## A cancer endpoint, predicted
 
 Goal: predict colorectal cancer incidence from drivers, without fitting it, and compare
 with SEER 1975–1979 (before screening; Rutter et al. 2018, Table 2, colon + rectum averaged
-over sex: 6.8, 70, 168 and 344 per 100,000 per year at 20–49, 50–59, 60–69, 70–84). Cancer
-starts when a lesion crypt loses both TP53 and SMAD4 on top of APC (the agent model's
-invasion rule, `genotype.invasive`) and is diagnosed after a preclinical sojourn (Weibull,
-shape 5, mean 2 years; CRC-SPIN 1.75–2.13, TAMACS 2.85). `run_hybrid.py incidence` does this;
-`run_hybrid.py genetics` reads drivers inside adenomas.
+over sex). Cancer starts when a lesion crypt loses both TP53 and SMAD4 on top of APC (the
+agent model's invasion rule, `genotype.invasive`) and is diagnosed after a preclinical
+sojourn (Weibull, shape 5 as in CRC-SPIN, mean 2 or 3 years; CRC-SPIN's posterior means are
+1.75 colon and 2.13 rectum, TAMACS 2.85). `run_hybrid.py genetics` reads drivers inside
+adenomas, `incidence` predicts incidence, `incidence-summary` pools runs and draws the
+figure.
 
-**Drivers inside adenomas come first.** With normal-crypt mutation rates, lesions almost
-never gain them: in 300 colons, no adenoma < 1 cm and 0–4 % of those ≥ 1 cm carry KRAS in
-≥ 10 % of cells (data: ras in 9 % of adenomas < 1 cm and 58 % > 1 cm, Vogelstein et al.
-1988; KRAS in 31 % of non-advanced and 57.5 % of advanced adenomas, Pathol Oncol Res 2012),
-and almost none loses TP53 or SMAD4 (18q loss in 11–13 % of early and 47 % of advanced
-adenomas; 17p loss mostly in carcinomas). Two lesion-only factors were added, to be
-calibrated to these adenoma data, not to incidence: `adenoma_mutation_factor` (more mutating
-cells per adenoma crypt) and `adenoma_loh_factor` (chromosomal instability: extra LOH of
-TP53 and SMAD4 alleles, `CIN_GENES`; not MLH1, whose loss is a separate pathway). Defaults
-1 and 0 leave all results above unchanged.
+**Drivers inside adenomas.** With normal-crypt mutation rates lesions almost never gain
+them (no adenoma < 1 cm and 0–4 % of those ≥ 1 cm carry KRAS in ≥ 10 % of cells; almost none
+loses TP53 or SMAD4), so the invasion rule would almost never fire. Two lesion-only factors
+were added, calibrated to adenoma genetics, not to incidence:
+* `adenoma_mutation_factor` M: adenoma crypts are enlarged and proliferative throughout, so
+  they hold far more mutating cells than a normal crypt's 7 stem cells;
+* `adenoma_loh_factor` C: chromosomal instability adds LOH of any intact SMAD4 allele (18q;
+  `CIN_GENES`) at C × the normal LOH rate. Not TP53, whose 17p loss is late ("usually only
+  in carcinomas"), nor MLH1, whose loss is a separate pathway (an earlier version that let
+  CIN remove MLH1 turned lesions into mutators).
 
-**No setting of the two matches adenoma genetics** (default fit E01, 300 colons; cells
-carrying the driver ≥ 10 %, adenomas pooled at 55, 65, 75):
+Defaults 1 and 0 leave all results above unchanged; the calibrated values are tracked per
+fit in `configs/adenoma_genetics.json`.
 
-| Mutation factor, LOH factor | KRAS < 1 / ≥ 1 cm | SMAD4 hit < 1 / ≥ 1 cm | TP53 hit < 1 / ≥ 1 cm | People with invasion by 80 |
+Targets (cells carrying the driver ≥ 10 %, adenomas pooled at 55, 65 and 75): KRAS in about
+20 % of adenomas < 1 cm and 55 % ≥ 1 cm (ras in 9 % and 58 %, Vogelstein et al. 1988; KRAS in
+31 % of non-advanced and 57.5 % of advanced adenomas, Pathol Oncol Res 2012); 18q loss in
+11–13 % of early and 47 % of advanced adenomas; 17p loss rare. Sweeps over M and C (default
+fit E01, 300 colons each, `outputs/hybrid/genetics/sweep*`):
+
+| M, C | KRAS < 1 / ≥ 1 cm | SMAD4 hit < 1 / ≥ 1 cm | TP53 hit < 1 / ≥ 1 cm | People with invasion by 80 |
 |---|---|---|---|---|
 | 1, 0 | 0.00 / 0.00 | 0.00 / 0.00 | 0.00 / 0.00 | 0 % |
 | 30, 0 | 0.01 / 0.20 | 0.03 / 0.00 | 0.01 / 0.00 | 4.7 % |
-| 30, 1 | 0.01 / 0.35 | 0.46 / 0.32 | 0.67 / 0.69 | 22 % |
+| **30, 0.6** | **0.01 / 0.28** | **0.24 / 0.12** | **0.00 / 0.00** | **9.0 %** |
+| 30, 1 | 0.01 / 0.20 | 0.46 / 0.44 | 0.03 / 0.00 | 10 % |
 | 100, 0 | 0.02 / 0.50 | 0.02 / 0.14 | 0.12 / 0.22 | 43 % |
 | 300, 0 | 0.14 / 0.91 | 0.49 / 0.64 | 0.65 / 0.76 | 99 % |
-| Data | ≈ 0.2 / 0.55 | 0.12 / 0.47 (18q) | rare (17p) | ≈ 4 % diagnosed by 80 |
+| Data | ≈ 0.2 / 0.55 | 0.12 / 0.47 (18q) | rare (17p) | |
 
-Two structural gaps: (1) TP53 behaves like SMAD4, so any setting with enough 18q loss in
-advanced adenomas also loses TP53 in them, and invasion becomes near-universal, whereas
-17p loss is a late, carcinoma-stage event; (2) KRAS in small adenomas cannot be reached
-even at a 300-fold supply, which suggests that KRAS is often present when a lesion starts.
-The one setting with a plausible cancer burden (30, 0) gets it with KRAS and SMAD4 far too
-low, so it is not a calibration. Next: gene-specific mechanisms (TP53 loss selected or
-tolerated only late; lesions starting in KRAS-mutant crypts), then the incidence
-prediction.
+M is bounded from both sides: below ×30 KRAS in large adenomas falls further short, and at
+×100 TP53 loss in adenomas is no longer rare (12–22 %). M = 30; C = 0.6 matches 18q loss
+pooled over adenomas (0.21 against 0.19, the data's two classes weighted by the model's size
+mix). The calibration is partial: KRAS in small adenomas stays near 0 % (about 20 %
+observed) and KRAS in large ones at 20–28 % (55 %), and SMAD4 loss has no size gradient
+(0.24 / 0.12 against 0.12 / 0.47), because without selection a SMAD4 loss never expands into
+a clone that bulk DNA would see; a real 18q loss gradient implies selection, which is not
+modelled.
+
+**Predicted incidence** (default fit E01, M = 30, C = 0.6, 3,000 colons to 85; nothing
+fitted to incidence; cases in brackets):
+
+| Age | Model, sojourn 2 y | Model, sojourn 3 y | SEER 1975–79 (tolerance) |
+|---|---|---|---|
+| 20–49 | 15.6 [14] | 14.5 [13] | 6.8 (3.4–10.1) |
+| 50–59 | 101 [30] | 81 [24] | 70 (48–91) |
+| 60–69 | 188 [55] | 194 [57] | 168 (129–207) |
+| 70–84 | 386 [164] | 373 [159] | 344 (291–403) |
+
+![Predicted colorectal cancer incidence](figures/crc_incidence.png)
+
+At 60–84 the prediction falls within SEER's tolerance at both sojourn times, and at 50–59
+with a 3-year sojourn; below 50 it is about twice too high. 7 % of people have an invasive
+crypt by 80 and about 6 % a diagnosed cancer. SEER also counts cancers from the serrated
+pathway (often put at 15–30 %), which this model does not produce, so a model of the
+conventional pathway alone should sit somewhat below SEER; here it sits 10–25 % above in the
+older bands.
+
+**How much weight this carries.** The agreement is a prediction in the sense that no
+parameter was tuned to incidence, but it is not a strong test:
+* incidence depends steeply on M (4.7 % with invasion by 80 at M = 30, C = 0; 43 % at
+  M = 100), and M is pinned only by a bracket between two loose constraints;
+* the adenoma calibration is partial (KRAS too low, no 18q size gradient);
+* it is one growth fit (E01); fits with other initiation and growth rates would each need
+  their own M and C, and the spread across the ensemble is not yet known;
+* Poisson error is 18–27 % in the bands below 70.
+
+**Next.** Calibrate M and C for the other representative fits and predict incidence across
+the ensemble; add selection for SMAD4 loss inside adenomas (the 18q gradient) and lesions
+that start in KRAS-mutant crypts (KRAS in small adenomas); then a sharper test, e.g. cancers
+found in adenomas by size, or stage and size at diagnosis.
 
 ## Proposed order
 
@@ -515,3 +556,8 @@ prediction.
    established. The hybrid carries lesions to spatial adenomas. Next: data that separate
    growth from initiation, lesion regression, crypt fission in the agent model, and the
    3D patch at human size.
+6. Cancer endpoint: invasion when a lesion crypt loses TP53 and SMAD4, diagnosis after a
+   preclinical sojourn. With inside-adenoma mutation supply and 18q instability calibrated
+   (partly) to adenoma genetics, predicted incidence for the default fit falls within
+   SEER 1975–79 tolerance at 50–84 and is about twice too high below 50. Next: the other
+   fits, selection for 18q loss, KRAS-first lesions.

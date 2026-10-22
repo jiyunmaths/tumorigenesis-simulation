@@ -41,8 +41,10 @@ GENES = genotype.GENES
 G = {g: i for i, g in enumerate(GENES)}
 
 
-# Genes lost by chromosomal instability inside adenomas (arm-level losses of 17p and 18q).
-CIN_GENES = ("TP53", "SMAD4")
+# Genes lost by chromosomal instability inside adenomas: 18q (SMAD4), lost in 11–13 % of
+# early and 47 % of advanced adenomas, but not 17p (TP53), lost "usually only in
+# carcinomas" (Vogelstein et al. 1988); TP53 keeps the normal two-hit rule.
+CIN_GENES = ("SMAD4",)
 
 
 def bit(gene: str, allele: int) -> int:
@@ -119,9 +121,9 @@ class NicheModelParams:
     # incidence: adenoma crypts are enlarged and proliferative throughout, so they hold far
     # more mutating cells than a normal crypt's 7 stem cells (adenoma_mutation_factor
     # multiplies their mutation supply), and chromosomal instability adds LOH of any intact
-    # TP53 or SMAD4 allele (17p, 18q; CIN_GENES) at adenoma_loh_factor × the normal LOH
-    # rate, not of MLH1 (MMR loss is a separate pathway). 1 and 0 leave lesion crypts
-    # mutating like normal ones.
+    # SMAD4 allele (18q; CIN_GENES) at adenoma_loh_factor × the normal LOH rate; not TP53,
+    # whose loss is late, nor MLH1 (MMR loss is a separate pathway). 1 and 0 leave lesion
+    # crypts mutating like normal ones.
     adenoma_mutation_factor: float = 1.0
     adenoma_loh_factor: float = 0.0
     # Per-allele mutation probabilities per stem-cell division, from the genome-wide rate
@@ -174,7 +176,7 @@ def _mutation_rate(code, n_genes, gene_rate, onco, mu, loh, cin, onco_f, mmr_f, 
     genotype.mutate in the agent model (without its DNA-damage term). With chromosomal
     instability `cin` (inside adenomas only; 0 elsewhere), any intact allele can also be
     lost by LOH at μ·rate·cin[g]·loh, the first as well as the second; cin is per gene
-    (arm-level losses of 17p and 18q: TP53 and SMAD4 only)."""
+    (arm-level losses inside adenomas: CIN_GENES)."""
     m = mmr_f if (code & mlh1_bits) == mlh1_bits else 1.0
     total = 0.0
     for g in range(n_genes):

@@ -235,10 +235,10 @@ def test_chromosomal_instability_adds_loh_to_both_alleles():
 
 
 def test_chromosomal_instability_spares_mlh1():
-    """CIN inside lesions acts on TP53 and SMAD4 only: an MLH1 heterozygote in a lesion with
-    a large CIN factor still loses its last MLH1 allele at the normal rate."""
+    """CIN inside lesions acts on SMAD4 (18q) only: an MLH1 heterozygote in a lesion with a
+    large CIN factor still loses its last MLH1 allele at the normal rate."""
     from tumorsim.niche_model import CIN_GENES, LesionPopulation
-    assert set(CIN_GENES) == {"TP53", "SMAD4"}
+    assert set(CIN_GENES) == {"SMAD4"}
     p = NicheModelParams(fission_per_year=0.0, adenoma_loh_factor=100.0)
     les = LesionPopulation([0.0], p, seed=1)
     les.run(0.25)
@@ -254,4 +254,4 @@ def test_chromosomal_instability_spares_mlh1():
                                  mp.oncogene_factor, mp.mmr_factor, mlh1)
     mlh1_rate = mp.gene_rates["MLH1"] * mp.mu
     assert with_mlh1_hit - no_mlh1_hit == pytest.approx(mlh1_rate * (1 + mp.loh_factor) - 2 * mlh1_rate)
-    assert base < no_mlh1_hit                              # CIN does raise TP53 / SMAD4 losses
+    assert base < no_mlh1_hit                              # CIN does raise SMAD4 losses

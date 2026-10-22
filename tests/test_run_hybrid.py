@@ -107,3 +107,20 @@ def test_fit_creates_its_output_directory_before_computing(tmp_path, monkeypatch
                                       '"hist_beta": [1.0]}')
     rh.fitgrowth(args)
     assert (tmp_path / "absent" / "hybrid" / "sub" / "fit.json").stat().st_size > 0
+
+
+def test_incidence_counts_cases_per_cancer_free_person_year():
+    """1,000 people, 10 invaded at 60 with no sojourn spread to speak of: 10 cases in the
+    60s band over ≈ 10,000 − 10·(70 − dx) person-years, none elsewhere."""
+    first = np.full(1000, np.inf)
+    first[:10] = 60.0
+    r = rh.incidence_rates(first, 1000, 2.0, np.random.default_rng(0))
+    assert r["60-69"]["cases"] == 10 and r["50-59"]["cases"] == 0 and r["70-84"]["cases"] == 0
+    assert 99 < r["60-69"]["model"] < 102
+    assert r["cumulative_by_80"] == pytest.approx(0.01)
+
+
+def test_adenoma_genetics_calibration_is_tracked_for_the_default_fit():
+    cal = rh.json.loads(rh.GENETICS.read_text())["fits"]
+    default = rh.json.loads(rh.FITS.read_text())["default"]
+    assert {"adenoma_mutation_factor", "adenoma_loh_factor"} <= set(cal[default])
