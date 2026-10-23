@@ -667,9 +667,43 @@ def incidence(args) -> None:
     print(f"wrote {dest} ({res['seconds']:.0f} s)")
 
 
+INK, MUTED, GRID = "#0b0b0b", "#52514e", "#e4e3df"
+BAND_MID = np.array([(lo + hi) / 2 for lo, hi in SEER_BANDS])
+
+
+def _plot_seer(ax) -> None:
+    seer = np.array([v[0] for v in SEER_BANDS.values()])
+    err = np.array([[v[0] - v[1] for v in SEER_BANDS.values()], [v[2] - v[0] for v in SEER_BANDS.values()]])
+    ax.errorbar(BAND_MID, seer, yerr=err, fmt="o", color=INK, ms=7, capsize=3, label="SEER 1975–79 (before screening)")
+
+
+def _plot_model(ax, r: dict, offset: float, color: str, label: str, ms: float = 6, capsize: float = 3) -> None:
+    """One sojourn's predicted rates by band (an incidence_rates result), Poisson errors."""
+    vals = [r[f"{lo}-{hi - 1}"] for lo, hi in SEER_BANDS]
+    y = np.array([v["model"] for v in vals])
+    se = np.array([v["model"] / np.sqrt(max(v["cases"], 1)) for v in vals])   # Poisson
+    ax.errorbar(BAND_MID + offset, y, yerr=se, fmt="s", mfc="white", color=color, ms=ms, capsize=capsize,
+                label=label)
+
+
+def _style_incidence_axes(ax, title: str, ylabel: bool = True) -> None:
+    ax.set_yscale("log")
+    ax.set_xticks(BAND_MID, [f"{lo}–{hi - 1}" for lo, hi in SEER_BANDS])
+    ax.set_xlabel("age (years)", color=MUTED)
+    if ylabel:
+        ax.set_ylabel("colorectal cancer per 100,000 per year", color=MUTED)
+    ax.set_title(title, fontsize=10, color=INK, loc="left")
+    ax.grid(True, color=GRID, lw=0.8, which="both")
+    ax.set_axisbelow(True)
+    for sp in ("top", "right"):
+        ax.spines[sp].set_visible(False)
+    ax.tick_params(colors=MUTED, labelsize=8)
+
+
 def incidence_summary(args) -> None:
     """Pool incidence runs (outputs/hybrid/incidence/<tag>/*.json), print the comparison
-    with SEER and draw docs/figures/crc_incidence.png."""
+    with SEER, write outputs/hybrid/incidence/<tag>.json and draw the figure (by default
+    docs/figures/crc_incidence.png, the default fit's)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -682,32 +716,56 @@ def incidence_summary(args) -> None:
         print(f"sojourn {m} y: " + "; ".join(f"{k} {v['model']:.1f} [{v['cases']}] (SEER {v['seer']:.1f})"
                                              for k, v in r.items() if k != "cumulative_by_80"))
     (OUT / "incidence" / f"{args.tag}.json").write_text(json.dumps(dict(people=n, runs=len(runs), by_sojourn=res), indent=1))
-    ink, muted, grid = "#0b0b0b", "#52514e", "#e4e3df"
-    bands = list(SEER_BANDS)
-    mid = np.array([(lo + hi) / 2 for lo, hi in bands])
+    if args.figure == "none":
+        return
     fig, ax = plt.subplots(figsize=(6.4, 4), constrained_layout=True)
-    seer = np.array([v[0] for v in SEER_BANDS.values()])
-    err = np.array([[v[0] - v[1] for v in SEER_BANDS.values()], [v[2] - v[0] for v in SEER_BANDS.values()]])
-    ax.errorbar(mid, seer, yerr=err, fmt="o", color=ink, ms=7, capsize=3, label="SEER 1975–79 (before screening)")
+    _plot_seer(ax)
     for (m, r), c, off in zip(res.items(), ("#2a78d6", "#0d3a73"), (-0.8, 0.8)):
-        vals = [r[f"{lo}-{hi - 1}"] for lo, hi in bands]
-        y = np.array([v["model"] for v in vals])
-        se = np.array([v["model"] / np.sqrt(max(v["cases"], 1)) for v in vals])   # Poisson
-        ax.errorbar(mid + off, y, yerr=se, fmt="s", mfc="white", color=c, ms=6, capsize=3,
-                    label=f"model, predicted (sojourn {float(m):g} y)")
-    ax.set_yscale("log")
-    ax.set_xticks(mid, [f"{lo}–{hi - 1}" for lo, hi in bands])
-    ax.set_xlabel("age (years)", color=muted)
-    ax.set_ylabel("colorectal cancer per 100,000 per year", color=muted)
-    ax.set_title("Predicted incidence (not fitted) vs SEER", fontsize=10, color=ink, loc="left")
-    ax.grid(True, color=grid, lw=0.8, which="both")
-    ax.set_axisbelow(True)
-    for sp in ("top", "right"):
-        ax.spines[sp].set_visible(False)
-    ax.tick_params(colors=muted, labelsize=8)
+        _plot_model(ax, r, off, c, f"model, predicted (sojourn {float(m):g} y)")
+    _style_incidence_axes(ax, "Predicted incidence (not fitted) vs SEER")
     ax.legend(fontsize=8, frameon=False, loc="upper left")
-    fig.savefig("docs/figures/crc_incidence.png", dpi=140)
-    print("wrote docs/figures/crc_incidence.png")
+    fig.savefig(args.figure, dpi=140)
+    print(f"wrote {args.figure}")
+
+
+# Fit parameters that set lesion growth and initiation, and so drivers and incidence; the
+# histology hazard (hist_rate, hist_beta) does not enter the lesion simulation or its
+# random numbers, so fits that differ only in it share their incidence.
+GROWTH_KEYS = ("factor", "sigma", "saturation", "multiplier", "arrest")
+ENSEMBLE_COLORS = ("#2a78d6", "#d6862a", "#2aa876", "#b23a8f", "#6b5bd6", "#8a8a2a")
+
+
+def incidence_ensemble(args) -> None:
+    """Predicted incidence of each representative fit against SEER, one panel per sojourn,
+    from the pooled summaries that incidence-summary writes (outputs/hybrid/incidence/
+    ensemble/<fit>.json unless --summary names another tag); fits sharing their growth
+    are shown once. Draws docs/figures/crc_incidence_ensemble.png."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    d = json.loads(FITS.read_text())
+    reps = d["representatives"]
+    growth = {f: tuple(d["fits"][f][k] for k in GROWTH_KEYS) for f in reps}
+    tags = dict(s.split("=", 1) for s in args.summary)
+    series = []                                       # (label, by_sojourn)
+    for f in reps:
+        same = [g for g in reps if growth[g] == growth[f]]
+        if same[0] != f:
+            continue
+        label = f if len(same) == 1 else f"{f} (= {', '.join(same[1:])})"
+        path = OUT / "incidence" / f"{tags.get(f, f'ensemble/{f}')}.json"
+        series.append((label, json.loads(path.read_text())["by_sojourn"]))
+    fig, axes = plt.subplots(1, len(SOJOURN_MEANS), figsize=(9.6, 4), constrained_layout=True, sharey=True)
+    for i, (ax, m) in enumerate(zip(axes, SOJOURN_MEANS)):
+        _plot_seer(ax)
+        for k, ((label, res), c) in enumerate(zip(series, ENSEMBLE_COLORS)):
+            _plot_model(ax, res[str(m)], 1.2 + (k - (len(series) - 1) / 2) * 0.9, c, label, ms=5, capsize=2)
+        _style_incidence_axes(ax, f"sojourn {m:g} y", ylabel=i == 0)
+    axes[0].legend(fontsize=8, frameon=False, loc="upper left")
+    fig.suptitle("Predicted incidence across representative fits (not fitted) vs SEER", fontsize=10,
+                 color=INK, x=0.01, ha="left")
+    fig.savefig(args.figure, dpi=140)
+    print(f"wrote {args.figure}")
 
 
 def advanced(args) -> None:
@@ -957,6 +1015,12 @@ def main() -> None:
     inc.add_argument("--tag", default="")
     isum = sub.add_parser("incidence-summary")
     isum.add_argument("--tag", required=True, help="folder under outputs/hybrid/incidence")
+    isum.add_argument("--figure", default="docs/figures/crc_incidence.png",
+                      help="where to draw the figure, or 'none' (other fits: don't overwrite the default's)")
+    iens = sub.add_parser("incidence-ensemble")
+    iens.add_argument("--summary", nargs="*", default=["E01=M30_C0.6"],
+                      help="FIT=TAG for pooled summaries not at ensemble/<fit>")
+    iens.add_argument("--figure", default="docs/figures/crc_incidence_ensemble.png")
     ad = sub.add_parser("advanced")
     ad.add_argument("--index", type=int, required=True)
     ad.add_argument("--days", type=int, default=90)
@@ -979,7 +1043,8 @@ def main() -> None:
     {"colon": colon, "spatial": spatial, "lesions": lesions_cmd, "advanced": advanced,
      "summary": summary, "agecurve": agecurve, "fitgrowth": fitgrowth,
      "pool-initiations": pool_initiations, "genetics": genetics,
-     "incidence": incidence, "incidence-summary": incidence_summary}[args.cmd](args)
+     "incidence": incidence, "incidence-summary": incidence_summary,
+     "incidence-ensemble": incidence_ensemble}[args.cmd](args)
 
 
 if __name__ == "__main__":

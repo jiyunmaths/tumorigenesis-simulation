@@ -539,7 +539,9 @@ parameter was tuned to incidence, but it is not a strong test:
 **Across the ensemble.** The same procedure for the representative fits of
 `configs/lesion_fits.json`: M and C from adenoma genetics alone (sweeps over M ∈ {10, 30,
 100} and C ∈ {0.3, 0.6, 1}, 300 colons each, `outputs/hybrid/genetics/sweep_<fit>`), then
-incidence from 6 × 500 colons (seeds 101–106, `outputs/hybrid/incidence/ensemble/<fit>`).
+incidence from 6 × 500 colons (seeds 101–106, `outputs/hybrid/incidence/ensemble/<fit>`,
+pooled by `incidence-summary --tag ensemble/<fit> --figure none`; `incidence-ensemble`
+draws the figure below).
 E16 and E20 share E01's growth and differ only in the histology hazard, which does not
 enter the lesion simulation or its random numbers, so their drivers and incidence are
 E01's exactly.
