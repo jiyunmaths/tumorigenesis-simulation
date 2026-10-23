@@ -225,8 +225,10 @@ def _mutate(code, n_genes, gene_rate, onco, mu, loh, cin, onco_f, mmr_f, mlh1_bi
 def _evolve(geno, clone, years, lam, div, ring, mut_on, n_genes, gene_rate, onco, mu, loh, cin,
             onco_f, mmr_f, mlh1_bits, apc0, apc1, kras0, kras1, tp0, tp1,
             w_apc, w_kras, w_tp53, d_apc, d_kras, d_tp53):
-    """Advance every crypt by `years`, in place (exact stochastic simulation per crypt)."""
+    """Advance every crypt by `years`, in place (exact stochastic simulation per crypt).
+    `clone` (founder labels, copied with genotypes) may have no rows, to skip tracking."""
     n_crypts, n = geno.shape
+    track = clone.shape[0] == n_crypts
     w = np.empty(n)
     mrate = np.empty(n)
     for c in range(n_crypts):
@@ -256,7 +258,8 @@ def _evolve(geno, clone, years, lam, div, ring, mut_on, n_genes, gene_rate, onco
                     else:
                         k = j + (1 if np.random.random() < 0.5 else -1)
                     geno[c, k] = geno[c, j]
-                    clone[c, k] = clone[c, j]
+                    if track:
+                        clone[c, k] = clone[c, j]
                     break
                 u -= w[j]
                 if u < mrate[j]:                      # a new hit in j's lineage
@@ -283,6 +286,32 @@ def lesion_boost(factor, apc_fraction, size, arrested, saturation):
     drift: births balance losses), with no saturation term."""
     growing = (1 + (factor - 1) * apc_fraction) / (1 + size / saturation)
     return np.where(arrested, 1.0, growing)
+
+
+@njit(cache=True)
+def _lesion_fission_rates(geno, lesion, size, factor, arrested, fission, kras_factor,
+                          saturation, kras_bits, apc_null):
+    """Fission rate per lesion crypt, as LesionPopulation._fission had it in NumPy: normal
+    fission × lesion_boost (same operations in the same order, so identical values) × the
+    KRAS factor, from the APC-null and KRAS-mutant shares of the crypt's stem cells, in
+    one pass without crypt-sized temporaries."""
+    n_crypts, n = geno.shape
+    rate = np.empty(n_crypts)
+    for c in range(n_crypts):
+        kras = 0
+        apc = 0
+        for j in range(n):
+            if geno[c, j] & kras_bits:
+                kras += 1
+            if (geno[c, j] & apc_null) == apc_null:
+                apc += 1
+        les = lesion[c]
+        if arrested[les]:
+            boost = 1.0
+        else:
+            boost = (1 + (factor[les] - 1) * (apc / n)) / (1 + size[les] / saturation)
+        rate[c] = fission * boost * (1 + (kras_factor - 1) * (kras / n))
+    return rate
 
 
 class NichePopulation:
@@ -405,9 +434,15 @@ class LesionPopulation:
     when a neighbouring normal crypt's fission overwrites them (rate `fission_per_year`).
     Simulating lesions directly, rather than whole colons, makes rare progression (a
     second driver in some crypt) affordable to measure.
+
+    Large lesions hold 10^5–10^6 crypts, so memory goes per crypt: genotypes are 16-bit
+    (GENO_DTYPE), lesion labels 32-bit, and founder labels are not tracked.
     """
 
+    GENO_DTYPE = np.uint16                    # 2 bits per gene
+
     def __init__(self, start_ages, p: NicheModelParams | None = None, seed: int = 0):
+        assert 2 * len(GENES) <= 8 * np.dtype(self.GENO_DTYPE).itemsize
         self.p = p or NicheModelParams()
         self.rng = np.random.default_rng(seed)
         _seed(seed)
@@ -416,9 +451,9 @@ class LesionPopulation:
             self.p.apc_fission_sigma * self.rng.standard_normal(len(self.start)))
         self.arrested = np.zeros(len(self.start), bool)
         n = self.p.n_stem
-        self.geno = np.empty((0, n), np.int64)
-        self.clone = np.empty((0, n), np.int64)
-        self.lesion = np.empty(0, np.int64)
+        self.geno = np.empty((0, n), self.GENO_DTYPE)
+        self._no_clone = np.empty((0, n), np.int64)
+        self.lesion = np.empty(0, np.int32)
         self.t = 0.0
         self.first = {}                       # (lesion, event) -> age first seen
         self.exposure = np.zeros(len(self.start))  # histology exposure, as in lesion_sizes
@@ -440,11 +475,11 @@ class LesionPopulation:
             dt = min(step, until - self.t)
             new = np.flatnonzero((self.start >= self.t) & (self.start < self.t + dt))
             if len(new):                                  # lesions starting now
-                self.geno = np.vstack([self.geno, np.full((len(new), p.n_stem), apc_null)])
-                self.clone = np.vstack([self.clone, np.zeros((len(new), p.n_stem), np.int64)])
-                self.lesion = np.concatenate([self.lesion, new])
+                self.geno = np.vstack([self.geno, np.full((len(new), p.n_stem), apc_null,
+                                                          self.GENO_DTYPE)])
+                self.lesion = np.concatenate([self.lesion, new.astype(self.lesion.dtype)])
             if len(self.geno):
-                _evolve(self.geno, self.clone, dt, *args)
+                _evolve(self.geno, self._no_clone, dt, *args)
                 self._fission(dt)
                 n = self.sizes()
                 held = n > 0
@@ -454,26 +489,24 @@ class LesionPopulation:
 
     def _fission(self, dt: float) -> None:
         p = self.p
-        kras = ((self.geno & (bit("KRAS", 0) | bit("KRAS", 1))) != 0).mean(axis=1)
-        apc_null_bits = bit("APC", 0) | bit("APC", 1)
-        apc = ((self.geno & apc_null_bits) == apc_null_bits).mean(axis=1)
         started = self.start < self.t + dt
         self.arrested |= started & (self.rng.random(len(self.start))
                                     < -np.expm1(-p.lesion_arrest_per_year * dt))
-        size = np.bincount(self.lesion, minlength=len(self.start))[self.lesion]
-        rate = (p.fission_per_year
-                * lesion_boost(self.factor[self.lesion], apc, size, self.arrested[self.lesion],
-                               p.lesion_saturation_crypts)
-                * (1 + (p.kras_fission_factor - 1) * kras))
+        rate = _lesion_fission_rates(self.geno, self.lesion,
+                                     np.bincount(self.lesion, minlength=len(self.start)),
+                                     self.factor, self.arrested, p.fission_per_year,
+                                     p.kras_fission_factor, p.lesion_saturation_crypts,
+                                     bit("KRAS", 0) | bit("KRAS", 1), bit("APC", 0) | bit("APC", 1))
         # copies per crypt over the step: Poisson with mean e^(rate·dt) − 1, which matches
         # continuous growth on average (one Bernoulli fission per step undercounts it)
-        copies = self.rng.poisson(np.expm1(rate * dt))
-        lost = self.rng.random(len(rate)) < -np.expm1(-p.fission_per_year * dt)
-        keep = ~lost
-        new = np.repeat(np.arange(len(rate)), copies)
-        self.geno = np.vstack([self.geno[keep], self.geno[new]])
-        self.clone = np.vstack([self.clone[keep], self.clone[new]])
-        self.lesion = np.concatenate([self.lesion[keep], self.lesion[new]])
+        rate *= dt
+        copies = self.rng.poisson(np.expm1(rate, out=rate))
+        del rate
+        kept = np.flatnonzero(self.rng.random(len(copies)) >= -np.expm1(-p.fission_per_year * dt))
+        rows = np.concatenate([kept, np.repeat(np.arange(len(copies)), copies)])
+        del kept, copies
+        self.geno = self.geno[rows]
+        self.lesion = self.lesion[rows]
 
     def _note_events(self) -> None:
         """Record the first age at which each lesion holds a crypt with a fixed second hit."""

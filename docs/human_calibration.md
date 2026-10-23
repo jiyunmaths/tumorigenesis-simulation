@@ -532,13 +532,62 @@ parameter was tuned to incidence, but it is not a strong test:
 * incidence depends steeply on M (4.7 % with invasion by 80 at M = 30, C = 0; 43 % at
   M = 100), and M is pinned only by a bracket between two loose constraints;
 * the adenoma calibration is partial (KRAS too low, no 18q size gradient);
-* it is one growth fit (E01); fits with other initiation and growth rates would each need
-  their own M and C, and the spread across the ensemble is not yet known;
+* it is one growth fit (E01); the other representative fits, each calibrated in the same
+  way, spread by up to 1.7× (below);
 * Poisson error is 18–27 % in the bands below 70.
 
-**Next.** Calibrate M and C for the other representative fits and predict incidence across
-the ensemble; add selection for SMAD4 loss inside adenomas (the 18q gradient) and lesions
-that start in KRAS-mutant crypts (KRAS in small adenomas); then a sharper test, e.g. cancers
+**Across the ensemble.** The same procedure for the representative fits of
+`configs/lesion_fits.json`: M and C from adenoma genetics alone (sweeps over M ∈ {10, 30,
+100} and C ∈ {0.3, 0.6, 1}, 300 colons each, `outputs/hybrid/genetics/sweep_<fit>`), then
+incidence from 6 × 500 colons (seeds 101–106, `outputs/hybrid/incidence/ensemble/<fit>`).
+E16 and E20 share E01's growth and differ only in the histology hazard, which does not
+enter the lesion simulation or its random numbers, so their drivers and incidence are
+E01's exactly.
+
+| Fit | Growth: factor, σ, K, initiation, arrest | M, C | KRAS < 1 / ≥ 1 cm | SMAD4 hit < 1 / ≥ 1 cm (pooled, target) | TP53 hit < 1 / ≥ 1 cm |
+|---|---|---|---|---|---|
+| E01, E16, E20 | 3, 1.4, 3,000, ×1, 0.1 | 30, 0.6 | 0.01 / 0.28 | 0.24 / 0.12 (0.21, 0.19) | 0.00 / 0.00 |
+| E17 | 20, 1.0, 3,000, ×0.125, 0.1 | 30, 0.6 | 0.00 / 0.26 | 0.20 / 0.18 (0.19, 0.23) | 0.01 / 0.00 |
+| E29 | 3, 1.0, 30,000, ×8, 0.1 | 30, 0.6 | 0.04 / 0.43 | 0.23 / 0.17 (0.22, 0.20) | 0.01 / 0.03 |
+| E63 | 6, 1.0, 3,000, ×0.25, 0 | 30, 0.45 | 0.03 / 0.30 | 0.13 / 0.25 (0.15, 0.19) | 0.06 / 0.03 |
+| Data | | | ≈ 0.2 / 0.55 | 0.12 / 0.47 (18q) | rare (17p) |
+
+The bracket on M is the same for every fit: at M = 10 KRAS in adenomas ≥ 1 cm is 4–20 %,
+and at M = 100 TP53 loss reaches 7–30 % of adenomas (37–92 % of people with an invasive
+crypt by 80), so M = 30 throughout. SMAD4 loss rises steeply with C (pooled 0.03–0.11 at
+0.3, 0.42–0.62 at 1), so C is 0.6 except for E63, where 0.3 and 0.6 straddle the target
+and 0.45 was added. E63's TP53 hits (3–13 % across C at M = 30) are the highest of the four
+at that M: its lesions never arrest. The values are in `configs/adenoma_genetics.json`.
+
+Predicted incidence (per 100,000 per year; sojourn 2 y / 3 y, cases at 2 y in brackets;
+3,000 people per fit):
+
+| Age | E01, E16, E20 | E17 | E29 | E63 | SEER 1975–79 (tolerance) |
+|---|---|---|---|---|---|
+| 20–49 | 16 / 14 [14] | 14 / 13 [13] | 14 / 12 [13] | 4 / 4 [4] | 6.8 (3.4–10.1) |
+| 50–59 | 101 / 81 [30] | 114 / 111 [34] | 125 / 118 [37] | 70 / 54 [21] | 70 (48–91) |
+| 60–69 | 188 / 194 [55] | 205 / 181 [60] | 267 / 225 [78] | 255 / 241 [75] | 168 (129–207) |
+| 70–84 | 386 / 373 [164] | 356 / 341 [151] | 543 / 523 [226] | 592 / 565 [248] | 344 (291–403) |
+| Diagnosed by 80 | 6.4 % | 6.4 % | 8.7 % | 8.4 % | |
+
+![Predicted incidence across the representative fits](figures/crc_incidence_ensemble.png)
+
+* E01 and E17, which differ eightfold in initiation and sevenfold in growth factor, predict
+  nearly the same incidence: within SEER's tolerance at 60–84, 1.2–1.6× SEER at 50–59
+  and 2× too high below 50.
+* E29 (8× initiation, saturation 30,000) and E63 (no arrest) predict 1.5–1.7× SEER at
+  70–84 and 1.3–1.6× at 60–69, outside its tolerance in both bands. With 150–250 cases per fit in that
+  band (Poisson ±7–8 %) the gap is not noise. E63 is the only fit right below 60: lesions
+  that never arrest put their risk late.
+* Because SEER also counts serrated-pathway cancers, a conventional-pathway model should
+  sit at or below SEER, so E29 and E63 are harder to reconcile than E01 and E17. This is
+  a candidate constraint on growth, not one used here, and it holds only at M = 30: M is
+  taken on a coarse grid, and incidence moves more between M = 10 and 100 than across the
+  ensemble, so a fit-specific M between grid points could close some of the gap.
+
+**Next.** Refine M between grid points per fit to see how much of the ensemble spread
+survives; add selection for SMAD4 loss inside adenomas (the 18q gradient) and lesions that
+start in KRAS-mutant crypts (KRAS in small adenomas); then a sharper test, e.g. cancers
 found in adenomas by size, or stage and size at diagnosis.
 
 ## Proposed order
@@ -559,5 +608,7 @@ found in adenomas by size, or stage and size at diagnosis.
 6. Cancer endpoint: invasion when a lesion crypt loses TP53 and SMAD4, diagnosis after a
    preclinical sojourn. With inside-adenoma mutation supply and 18q instability calibrated
    (partly) to adenoma genetics, predicted incidence for the default fit falls within
-   SEER 1975–79 tolerance at 50–84 and is about twice too high below 50. Next: the other
-   fits, selection for 18q loss, KRAS-first lesions.
+   SEER 1975–79 tolerance at 50–84 and is about twice too high below 50. Across the
+   representative fits (each calibrated the same way, M = 30, C 0.45–0.6) incidence at
+   70–84 spans 1.0–1.7× SEER: E01 and E17 agree, E29 and E63 are too high. Next: M between
+   grid points, selection for 18q loss, KRAS-first lesions.

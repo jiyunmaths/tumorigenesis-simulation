@@ -1,6 +1,11 @@
 {
- "note": "Inside-adenoma mutation factors per growth fit, calibrated to adenoma genetics (not to cancer incidence): adenoma_mutation_factor bounded below by KRAS in adenomas >= 1 cm and above by the rarity of 17p (TP53) loss in adenomas; adenoma_loh_factor (18q / SMAD4 only) set so 18q loss pooled over adenomas matches Vogelstein et al. 1988 weighted by the model's size mix. Source runs: outputs/hybrid/genetics/sweep3 (scripts/run_hybrid.py genetics).",
+ "note": "Inside-adenoma mutation factors per growth fit, calibrated to adenoma genetics (not to cancer incidence): adenoma_mutation_factor bounded below by KRAS in adenomas >= 1 cm and above by the rarity of 17p (TP53) loss in adenomas; adenoma_loh_factor (18q / SMAD4 only) set so 18q loss pooled over adenomas matches Vogelstein et al. 1988 weighted by the model's size mix. Source runs (scripts/run_hybrid.py genetics): E01 outputs/hybrid/genetics/sweep3; E17, E29, E63 outputs/hybrid/genetics/sweep_<fit>; E16 and E20 share E01's growth and take its values.",
  "fits": {
-  "E01": {"adenoma_mutation_factor": 30.0, "adenoma_loh_factor": 0.6}
+  "E01": {"adenoma_mutation_factor": 30.0, "adenoma_loh_factor": 0.6},
+  "E16": {"adenoma_mutation_factor": 30.0, "adenoma_loh_factor": 0.6},
+  "E20": {"adenoma_mutation_factor": 30.0, "adenoma_loh_factor": 0.6},
+  "E17": {"adenoma_mutation_factor": 30.0, "adenoma_loh_factor": 0.6},
+  "E29": {"adenoma_mutation_factor": 30.0, "adenoma_loh_factor": 0.6},
+  "E63": {"adenoma_mutation_factor": 30.0, "adenoma_loh_factor": 0.45}
  }
 }

@@ -113,6 +113,26 @@ def test_lesions_grow_from_one_crypt_and_can_be_lost():
     assert len(sizes) == 200 and sizes.sum() == len(les.geno)
 
 
+def test_compiled_lesion_fission_rates_equal_the_numpy_rule():
+    """The compiled per-crypt rates must equal lesion_boost × the KRAS factor bit for bit,
+    so that results do not depend on which implementation ran."""
+    from tumorsim.niche_model import LesionPopulation, _lesion_fission_rates, lesion_boost
+    rng = np.random.default_rng(0)
+    kras_bits = bit("KRAS", 0) | bit("KRAS", 1)
+    geno = rng.choice([0, APC_NULL, bit("APC", 0), bit("KRAS", 0), APC_NULL | bit("KRAS", 0)],
+                      (5000, 7)).astype(LesionPopulation.GENO_DTYPE)
+    lesion = rng.integers(0, 50, 5000).astype(np.int32)
+    factor, arrested = 3 * np.exp(rng.standard_normal(50)), rng.random(50) < 0.3
+    size = np.bincount(lesion, minlength=50)
+    kras = ((geno & kras_bits) != 0).mean(axis=1)
+    apc = ((geno & APC_NULL) == APC_NULL).mean(axis=1)
+    expected = (0.007 * lesion_boost(factor[lesion], apc, size[lesion], arrested[lesion], 3000.0)
+                * (1 + (10.0 - 1) * kras))
+    got = _lesion_fission_rates(geno, lesion, size, factor, arrested, 0.007, 10.0, 3000.0,
+                                kras_bits, APC_NULL)
+    assert np.array_equal(got, expected)
+
+
 
 def test_saturating_growth_makes_lesions_plateau():
     from tumorsim.niche_model import lesion_sizes
