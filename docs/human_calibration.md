@@ -592,6 +592,43 @@ survives; add selection for SMAD4 loss inside adenomas (the 18q gradient) and le
 start in KRAS-mutant crypts (KRAS in small adenomas); then a sharper test, e.g. cancers
 found in adenomas by size, or stage and size at diagnosis.
 
+## Validation across scales
+
+[validation.md](validation.md) puts every level in one table for the six representative
+fits: the normal-crypt inputs and checks, adenoma prevalence, histology and growth,
+adenoma genetics and the predicted cancer incidence. Every row says what the number was used
+for (input, calibrated, fitted, filter, check, predicted or reported), so the one test
+nothing was tuned to stands apart. `python -m scripts.run_hybrid validate` regenerates it
+from tracked configs and saved outputs (the fitted read-outs are recomputed and reproduce
+the fit exactly: E01 2.4 / 4.5 / 7.4 / 11.0 %, 27 % growing). A † marks a value outside one
+assumed tolerance, so a few are expected even in a good fit.
+
+What it shows:
+* **Normal crypts do not discriminate between fits.** They are shared inputs, and their
+  checks pass (neutral conversion 5.2 / 11.5 y against 6.3 / 13 y, a consistency check since
+  λ was inferred under the same model; driver crypts at 50, 0.08 %, below the 1 % bound).
+* **Prevalence and growth are fitted by every fit; histology at ×1 by only one growth.**
+  Only E01 fits Lieberman's histology as reported (misfit 1.1); E16 and E20 share its
+  growth with histology fitted to half and twice the targets, and E17, E29 and E63 were
+  accepted only at half (misfit at ×1 5.1–12.2). Three of the four distinct growths
+  therefore assume pathologists call advanced histology about twice as often as the
+  model's lesions have it.
+* **Genetics do not discriminate either.** Every growth calibrates to M = 30 and C ≈ 0.6
+  and shares the same gaps: KRAS in large adenomas 0.26–0.43 against 0.55, almost none in
+  small ones against 0.2, and no 18q size gradient.
+* **Cancer incidence, the independent test, does.** E01 is inside SEER's tolerance from
+  50 to 84 and E17 from 60 to 84 (1.6× at 50–59); E29 is above it in every band and E63 at
+  60–84. All but E63 are about 2× too high below 50. Prevalence could not separate these
+  growths; incidence disfavours very high initiation (E29, ×8) and lesions that never
+  arrest (E63), and barely separates E01 from E17, which differ eightfold in initiation.
+
+So one setting, E01, is consistent from normal crypts to cancer incidence at 50–84 with
+histology as reported, with two known misses: early-onset incidence (2×) and the adenoma
+genetics gaps. The claim rests on six representatives out of 65, on M from a coarse grid
+(incidence moves more between M = 10 and 100 than across the fits), and on a conventional
+pathway that should sit at or below SEER, which also counts serrated cancers. Making it
+firm needs incidence for the whole ensemble with an M range per fit.
+
 ## Proposed order
 
 1. ~~Niche turnover (targets 6–8)~~ done in 2D (λ; conversion time still to test).
@@ -614,3 +651,6 @@ found in adenomas by size, or stage and size at diagnosis.
    representative fits (each calibrated the same way, M = 30, C 0.45–0.6) incidence at
    70–84 spans 1.0–1.7× SEER: E01 and E17 agree, E29 and E63 are too high. Next: M between
    grid points, selection for 18q loss, KRAS-first lesions.
+7. One validation table across scales (`validate`, [validation.md](validation.md)):
+   incidence is the only level that separates the growth fits. Next: the whole ensemble,
+   with an M range per fit.

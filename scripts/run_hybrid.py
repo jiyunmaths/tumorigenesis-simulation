@@ -331,6 +331,10 @@ def _fit_setting(job) -> list[dict]:
 # this is not a confidence region; results are shown at other cutoffs too.
 DELTA = 4.0
 BOOTSTRAP = 1000
+GRID = dict(factor=(3, 6, 12, 20, 30, 50), sigma=(0.25, 0.5, 1.0, 1.4), saturation=(800, 3000, 30000),
+            multiplier=(0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0), arrest=(0.0, 0.025, 0.05, 0.1, 0.2, 0.4),
+            hist_rate=tuple(0.001 * 2 ** k for k in range(10)), hist_beta=(0.0, 0.5, 1.0, 1.5, 2.0))
+STAGE_SEEDS = (11, 111)      # first seed of each fitgrowth stage (one per replicate from it)
 
 
 def bootstrap_delta(blocks: np.ndarray, delta: float, draws: int = BOOTSTRAP, seed: int = 0,
@@ -373,10 +377,7 @@ def fitgrowth(args) -> None:
         FITS.parent.mkdir(parents=True, exist_ok=True)
         FITS.touch()
     scales = tuple(args.hist_scale)
-    grid = json.loads(args.grid) if args.grid else dict(
-        factor=(3, 6, 12, 20, 30, 50), sigma=(0.25, 0.5, 1.0, 1.4), saturation=(800, 3000, 30000),
-        multiplier=(0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0), arrest=(0.0, 0.025, 0.05, 0.1, 0.2, 0.4),
-        hist_rate=tuple(0.001 * 2 ** k for k in range(10)), hist_beta=(0.0, 0.5, 1.0, 1.5, 2.0))
+    grid = json.loads(args.grid) if args.grid else GRID
     settings = list(itertools.product(*(grid[k] for k in ("factor", "sigma", "saturation", "arrest"))))
     key = lambda r: (r["factor"], r["sigma"], r["saturation"], r["arrest"])  # noqa: E731
 
@@ -387,8 +388,8 @@ def fitgrowth(args) -> None:
         with ProcessPoolExecutor(args.workers, mp_context=multiprocessing.get_context("spawn")) as ex:
             return [r for rows in ex.map(_fit_setting, jobs) for r in rows]
 
-    seeds1 = tuple(11 + k for k in range(args.reps))
-    seeds2 = tuple(111 + k for k in range(args.reps))
+    seeds1 = tuple(STAGE_SEEDS[0] + k for k in range(args.reps))
+    seeds2 = tuple(STAGE_SEEDS[1] + k for k in range(args.reps))
     stage1 = run(settings, seeds1, False)
     cand = set()
     for sc in scales:
@@ -667,7 +668,7 @@ def incidence(args) -> None:
     print(f"wrote {dest} ({res['seconds']:.0f} s)")
 
 
-INK, MUTED, GRID = "#0b0b0b", "#52514e", "#e4e3df"
+INK, MUTED, GRID_COLOR = "#0b0b0b", "#52514e", "#e4e3df"
 BAND_MID = np.array([(lo + hi) / 2 for lo, hi in SEER_BANDS])
 
 
@@ -693,7 +694,7 @@ def _style_incidence_axes(ax, title: str, ylabel: bool = True) -> None:
     if ylabel:
         ax.set_ylabel("colorectal cancer per 100,000 per year", color=MUTED)
     ax.set_title(title, fontsize=10, color=INK, loc="left")
-    ax.grid(True, color=GRID, lw=0.8, which="both")
+    ax.grid(True, color=GRID_COLOR, lw=0.8, which="both")
     ax.set_axisbelow(True)
     for sp in ("top", "right"):
         ax.spines[sp].set_visible(False)
@@ -735,6 +736,18 @@ GROWTH_KEYS = ("factor", "sigma", "saturation", "multiplier", "arrest")
 ENSEMBLE_COLORS = ("#2a78d6", "#d6862a", "#2aa876", "#b23a8f", "#6b5bd6", "#8a8a2a")
 
 
+def growth_groups(fits: dict, ids) -> dict[str, list[str]]:
+    """Fits grouped by growth (GROWTH_KEYS), in order: first fit of each group -> every fit
+    in it. Drivers and incidence are run once per group, under its first fit's id
+    (outputs/hybrid/genetics/sweep_<id>, outputs/hybrid/incidence/ensemble/<id>)."""
+    groups: dict[str, list[str]] = {}
+    for f in ids:
+        key = tuple(fits[f][k] for k in GROWTH_KEYS)
+        head = next((h for h in groups if tuple(fits[h][k] for k in GROWTH_KEYS) == key), f)
+        groups.setdefault(head, []).append(f)
+    return groups
+
+
 def incidence_ensemble(args) -> None:
     """Predicted incidence of each representative fit against SEER, one panel per sojourn,
     from the pooled summaries that incidence-summary writes (outputs/hybrid/incidence/
@@ -744,14 +757,9 @@ def incidence_ensemble(args) -> None:
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     d = json.loads(FITS.read_text())
-    reps = d["representatives"]
-    growth = {f: tuple(d["fits"][f][k] for k in GROWTH_KEYS) for f in reps}
     tags = dict(s.split("=", 1) for s in args.summary)
     series = []                                       # (label, by_sojourn)
-    for f in reps:
-        same = [g for g in reps if growth[g] == growth[f]]
-        if same[0] != f:
-            continue
+    for f, same in growth_groups(d["fits"], d["representatives"]).items():
         label = f if len(same) == 1 else f"{f} (= {', '.join(same[1:])})"
         path = OUT / "incidence" / f"{tags.get(f, f'ensemble/{f}')}.json"
         series.append((label, json.loads(path.read_text())["by_sojourn"]))
@@ -766,6 +774,234 @@ def incidence_ensemble(args) -> None:
                  color=INK, x=0.01, ha="left")
     fig.savefig(args.figure, dpi=140)
     print(f"wrote {args.figure}")
+
+
+# ---------------------------------------------------------------- validation
+NICHE_RESULTS = Path("outputs/niche_model/results.json")              # scripts/run_niche_model.py
+NICHE_COMPETITION = Path("outputs/niche_competition/human_2d_final")   # scripts/niche_competition.py
+VALIDATION_DOC = Path("docs/validation.md")
+FIT_COLONS, FIT_REPS = 1000, 4                                         # fitgrowth's defaults
+
+
+def fast_readouts(fit: dict) -> dict:
+    """A fit's fitted read-outs (TARGET_KEYS), size mix and growth, recomputed exactly as
+    fitgrowth's second stage scored them: fast size model, the same seeds and colons, and
+    lesions drawn at the grid's largest initiation multiplier, then thinned."""
+    mults = tuple(sorted({fit["multiplier"], max(GRID["multiplier"])}))
+    job = ((fit["factor"], fit["sigma"], fit["saturation"], fit["arrest"]), mults, (fit["hist_beta"],),
+           (fit["hist_rate"],), FIT_COLONS, tuple(STAGE_SEEDS[1] + k for k in range(FIT_REPS)), False)
+    return next(r for r in _fit_setting(job) if r["multiplier"] == fit["multiplier"])
+
+
+def validate(args) -> None:
+    """One table: whether the representative fits explain normal crypt dynamics, adenoma
+    prevalence, histology and growth, adenoma genetics, and the cancer incidence predicted
+    without fitting. Every row says what the number was used for. Assembled from tracked
+    configs and the outputs of run_niche_model.py, niche_competition.py, genetics and
+    incidence-summary; the fitted read-outs are recomputed (fast_readouts, cached in
+    outputs/hybrid/validation). Writes docs/validation.md and outputs/hybrid/validation.json."""
+    from scripts.niche_competition import PUBLISHED_PR, bootstrap_pr
+    d = json.loads(FITS.read_text())
+    fits, reps = d["fits"], d["representatives"]
+    groups = growth_groups(fits, reps)
+    head = {f: h for h, fs in groups.items() for f in fs}
+    cal = json.loads(GENETICS.read_text())["fits"]
+    cache = OUT / "validation"
+    cache.mkdir(parents=True, exist_ok=True)
+    cached = {f: json.loads((cache / f"fast_{f}.json").read_text())
+              for f in reps if (cache / f"fast_{f}.json").exists() and not args.refresh}
+    todo = [f for f in reps if f not in cached or cached[f]["fit"] != fits[f]]
+    if todo:
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+        print(f"fast model for {', '.join(todo)} ...", flush=True)
+        # spawn, not fork: the parent has numba threads, and forking those can deadlock
+        with ProcessPoolExecutor(len(todo), mp_context=multiprocessing.get_context("spawn")) as ex:
+            for f, r in zip(todo, ex.map(fast_readouts, [fits[f] for f in todo])):
+                cached[f] = dict(fit=fits[f], readouts=r)
+                (cache / f"fast_{f}.json").write_text(json.dumps(cached[f], indent=1))
+    fast = {f: cached[f]["readouts"] for f in reps}
+    gen, inc = {}, {}
+    for f in reps:
+        M, C = cal[f]["adenoma_mutation_factor"], cal[f]["adenoma_loh_factor"]
+        gen[f] = json.loads((OUT / "genetics" / f"sweep_{head[f]}" / f"M{M:g}_C{C:g}.json").read_text())
+        inc[f] = json.loads((OUT / "incidence" / "ensemble" / f"{head[f]}.json").read_text())
+    niche = json.loads(NICHE_RESULTS.read_text())
+    pr = {g: bootstrap_pr([t for p in sorted((NICHE_COMPETITION / g).glob("seed*.json"))
+                           for t in json.loads(p.read_text())["trials"]]) for g in ("APC", "KRAS", "TP53", "WT")}
+    per_colon = initiation_ages()[1]
+
+    pct = lambda x: f"{100 * x:.1f} %"                                      # noqa: E731
+    out_of = lambda x, lo, hi: not lo <= x <= hi                             # noqa: E731
+    mark = lambda bad: " †" if bad else ""                                   # noqa: E731
+    rows, outside = [], {f: {} for f in reps}
+
+    def add(block, name, data, role, cells, values=None, shared=False):
+        if shared:
+            cells = {f: (cells if f == reps[0] else "″") for f in reps}
+        rows.append(dict(block=block, name=name, data=data, role=role, cells=cells, values=values))
+
+    def count(f, role, bad):
+        n, k = outside[f].get(role, (0, 0))
+        outside[f][role] = (n + 1, k + int(bad))
+
+    P = "Fit parameters"
+    add(P, "Growth factor, spread, saturation (crypts)", "", "fitted",
+        {f: f"{fits[f]['factor']:g}, {fits[f]['sigma']:g}, {fits[f]['saturation']:,.0f}" for f in reps})
+    add(P, "Initiation multiplier, arrest per year", "", "fitted",
+        {f: f"×{fits[f]['multiplier']:g}, {fits[f]['arrest']:g}" for f in reps})
+    add(P, "Histology rate at 6 mm per year, size exponent β", "", "fitted",
+        {f: f"{fits[f]['hist_rate']:g}, {fits[f]['hist_beta']:g}" for f in reps})
+    add(P, "Accepted at histology scale (Δloss)", "×1 primary; ×0.5, ×2 bracket pathologist variation", "fitted",
+        {f: ", ".join(f"×{float(s):g} ({v['delta']:.1f})" for s, v in fits[f]["hist_scales"].items()) for f in reps})
+    add(P, "Inside-adenoma mutation factor M, 18q LOH factor C", "", "calibrated",
+        {f: f"{cal[f]['adenoma_mutation_factor']:g}, {cal[f]['adenoma_loh_factor']:g}" for f in reps})
+
+    N = "Normal crypts (shared by every fit)"
+    p0 = NicheModelParams()
+    add(N, "Functional stem cells per crypt", "7 (5–10), Nicholson 2018", "input", f"{p0.n_stem}", shared=True)
+    add(N, "Stem-cell replacement λ per year", "1.3 (0.65–2.7), Nicholson 2018", "input",
+        f"{p0.replacement_per_year:g}", shared=True)
+    ring = niche["ring"]
+    add(N, "Neutral monoclonal conversion: median, 90 % (years)", "6.3, 13, Nicholson 2018",
+        "check", f"{ring['median']:.1f}, {ring['q90']:.1f}", shared=True,
+        values=dict(median=ring["median"], q90=ring["q90"]))
+    for g, label in (("APC", "APC⁻/⁻"), ("KRAS", "KRAS*"), ("TP53", "TP53⁻/⁻")):
+        pub = PUBLISHED_PR[g]
+        data = f"{pub[0]:.2f}" + (f" ({pub[1]:.2f}–{pub[2]:.2f})" if pub[1] else "") + \
+            (", mouse, Vermeulen 2013" if g != "TP53" else ", p53 R172H (not a loss), Vermeulen 2013")
+        add(N, f"Replacement bias P_R, {label} (agent model; wild type {pr['WT'][0]:.2f})", data,
+            "calibrated" if g != "TP53" else "check",
+            f"{pr[g][0]:.2f} [{pr[g][1]:.2f}–{pr[g][2]:.2f}]", shared=True, values=dict(zip(("pr", "lo", "hi"), pr[g])))
+    add(N, "Crypt fission per year (KRAS crypts)", "0.7 % (≈ 10×), Nicholson 2018; Baker 2014",
+        "input", f"{100 * p0.fission_per_year:.1f} % ({p0.kras_fission_factor:g}×)", shared=True)
+    at50 = next(r for r in niche["ageing"]["rows"] if r["age"] == 50)
+    add(N, "Crypts with a fixed driver hit at 50 (APC, KRAS, TP53, SMAD4)",
+        "≈ 1 % with any probable driver, Lee-Six 2019 (upper bound)", "check",
+        f"{100 * at50['driver_fraction']:.2f} %{mark(at50['driver_fraction'] > 0.01)}", shared=True,
+        values=dict(fraction=at50["driver_fraction"]))
+
+    A = "Adenomas (fast model, fitgrowth stage-2 seeds)"
+    add(A, "Lesions initiated per colon by 80", "—", "reported",
+        {f: f"{fits[f]['multiplier'] * per_colon:.0f}" for f in reps})
+    tol = lambda t: 0.3 * t + 0.005                                          # noqa: E731
+    labels = {**{f"advanced_{a}": f"Clinical advanced adenoma at {a}" for a in DATA_ADV},
+              **{f"any_{a}": f"Any adenoma (≥ 2 mm) at {a}" for a in DATA_ANY},
+              "hist_le5mm": "Advanced histology, largest adenoma ≤ 5 mm",
+              "hist_6to9mm": "Advanced histology, largest adenoma 6–9 mm",
+              "hist_ge10mm": "Advanced histology, largest adenoma ≥ 10 mm"}
+    sources = {"advanced_45": "Korean, Israeli, US cohorts", "advanced_55": "Ferlitsch 2011; Bavaria 2011",
+               "advanced_65": "Bavaria 2011", "advanced_75": "Bavaria 2011", "any_45": "screening cohorts",
+               "any_55": "screening cohorts"}
+    scale = {f: min(float(s) for s in fits[f]["hist_scales"]) if "1.0" not in fits[f]["hist_scales"] else 1.0
+             for f in reps}                     # the histology targets the fit was accepted at
+    for k, t1 in zip(TARGET_KEYS, TARGETS):
+        hist = k.startswith("hist_")
+        cells = {}
+        for f in reps:
+            t = t1 * scale[f] if hist else t1
+            bad = out_of(fast[f][k], t - tol(t), t + tol(t))
+            count(f, "fitted", bad)
+            cells[f] = pct(fast[f][k]) + mark(bad)
+        data = f"{pct(t1)} ± {pct(tol(t1))}, " + ("Lieberman 2008 (×1; † against the fit's scale)" if hist
+                                                   else sources[k])
+        add(A, labels[k], data, "fitted", cells, values={f: fast[f][k] for f in reps})
+    add(A, "Misfit (sum of squared tolerances, 9 targets): at the fit's scale; at ×1",
+        "fits: within Δ 4 of the best at that scale", "fitted",
+        {f: f"{calibration_loss(fast[f], scale[f]):.1f}; {calibration_loss(fast[f], 1.0):.1f}" for f in reps},
+        values={f: dict(own=calibration_loss(fast[f], scale[f]), primary=calibration_loss(fast[f], 1.0))
+                for f in reps})
+    add(A, "Size mix at 57: ≤ 5 / 6–9 / ≥ 10 mm", "polyps 75 / 18 / 7 %, Tsai 2011 (not adenoma-only)",
+        "reported", {f: " / ".join(f"{100 * fast[f][f'size_{c}']:.0f}" for c in SIZE_CLASSES) + " %" for f in reps})
+    cells = {}
+    for f in reps:
+        lo, hi = fast[f]["grew_ci"]
+        bad = hi < GROWTH_BAND[0] or lo > GROWTH_BAND[1]
+        count(f, "filter", bad)
+        cells[f] = f"{pct(fast[f]['grew'])} [{100 * lo:.0f}–{100 * hi:.0f}]{mark(bad)}"
+    add(A, "6–9 mm adenomas growing over 2.3 years (95 % CI)",
+        f"{100 * GROWTH_BAND[0]:.0f}–{100 * GROWTH_BAND[1]:.0f} %, Pickhardt 2013 (band)", "filter", cells,
+        values={f: fast[f]["grew"] for f in reps})
+
+    G = "Adenoma genetics (crypt-level lesions, 300 colons; adenomas pooled at 55, 65, 75)"
+    same = lambda f, s: "= " + head[f] if head[f] != f else s                 # noqa: E731
+    add(G, "KRAS in ≥ 10 % of cells: < 1 cm / ≥ 1 cm", "≈ 0.2 / 0.55, Vogelstein 1988; 2012 series",
+        "calibrated", {f: same(f, f"{gen[f]['kras_lt10mm']:.2f} / {gen[f]['kras_ge10mm']:.2f}") for f in reps})
+    cells = {}
+    for f in reps:
+        g = gen[f]
+        nl, ng = g["adenomas_lt10mm"], g["adenomas_ge10mm"]
+        pooled = (g["smad4_lt10mm"] * nl + g["smad4_ge10mm"] * ng) / (nl + ng)
+        target = (DATA_GENETICS["smad4_lt10mm"] * nl + DATA_GENETICS["smad4_ge10mm"] * ng) / (nl + ng)
+        cells[f] = same(f, f"{g['smad4_lt10mm']:.2f} / {g['smad4_ge10mm']:.2f} (pooled {pooled:.2f}, target {target:.2f})")
+    add(G, "SMAD4 hit: < 1 cm / ≥ 1 cm", "18q loss 0.12 / 0.47, Vogelstein 1988", "calibrated", cells)
+    add(G, "TP53 hit: < 1 cm / ≥ 1 cm", "17p loss rare in adenomas, Vogelstein 1988", "calibrated",
+        {f: same(f, f"{gen[f]['tp53_lt10mm']:.2f} / {gen[f]['tp53_ge10mm']:.2f}") for f in reps})
+
+    K = "Colorectal cancer (crypt-level lesions to 85, 3,000 people; nothing fitted)"
+    for lo, hi in SEER_BANDS:
+        band = f"{lo}-{hi - 1}"
+        s = inc[reps[0]]["by_sojourn"]["2.0"][band]
+        cells, vals = {}, {}
+        for f in reps:
+            r2, r3 = (inc[f]["by_sojourn"][m][band] for m in ("2.0", "3.0"))
+            bad = all(out_of(r["model"], s["seer_low"], s["seer_high"]) for r in (r2, r3))
+            count(f, "predicted", bad)
+            vals[f] = dict(sojourn2=r2["model"], sojourn3=r3["model"], cases2=r2["cases"])
+            cells[f] = same(f, f"{r2['model']:.0f} / {r3['model']:.0f} [{r2['cases']}]{mark(bad)}")
+        add(K, f"Incidence per 100,000 per year, {lo}–{hi - 1}: sojourn 2 y / 3 y [cases]",
+            f"{s['seer']:g} ({s['seer_low']:g}–{s['seer_high']:g}), SEER 1975–79", "predicted", cells, values=vals)
+    add(K, "Diagnosed by 80 (sojourn 2 y)", "—", "reported",
+        {f: same(f, pct(inc[f]["by_sojourn"]["2.0"]["cumulative_by_80"])) for f in reps})
+
+    add("Summary", "Outside tolerance (†): fitted / growth filter / predicted", "", "",
+        {f: " / ".join(f"{outside[f][r][1]} of {outside[f][r][0]}" for r in ("fitted", "filter", "predicted"))
+         for f in reps})
+    _write_validation(rows, reps, groups)
+    (OUT / "validation.json").write_text(json.dumps(dict(rows=rows, outside=outside), indent=1))
+    print(f"wrote {VALIDATION_DOC} and {OUT / 'validation.json'}")
+
+
+ROLES = {"input": "taken from the literature, not fitted",
+         "calibrated": "set to match these data (agent model, or the inside-adenoma factors M and C)",
+         "fitted": "the growth ensemble was fitted to these data (fitgrowth)",
+         "filter": "used only to reject fits whose 95 % interval misses the band",
+         "check": "not used to set anything; compared afterwards",
+         "predicted": "not used to set anything; an independent test",
+         "reported": "no matching data, shown for completeness"}
+
+
+def _write_validation(rows: list[dict], reps: list[str], groups: dict) -> None:
+    head = "| Observable | Data | Role | " + " | ".join(reps) + " |"
+    lines = ["# Validation table", "",
+             "Generated by `python -m scripts.run_hybrid validate`; do not edit by hand. Whether the",
+             "representative fits of `configs/lesion_fits.json` explain normal crypt dynamics,",
+             "adenoma prevalence, histology and growth, adenoma genetics and colorectal cancer",
+             "incidence, with what each number was used for. Discussion:",
+             "[human_calibration.md](human_calibration.md#validation-across-scales).", "",
+             "Roles: " + "; ".join(f"**{k}**, {v}" for k, v in ROLES.items()) + ".",
+             "† outside the tolerance in the Data column (fitted rows: ± 0.3 × target + 0.5 points,",
+             "the fit's assumed tolerance, with histology targets at the scale the fit was accepted",
+             "at; growth: the 95 % interval misses the band; incidence: outside SEER's tolerance at",
+             "both sojourn means; drivers at 50: above the bound). ″ = the same for every fit. "
+             + "; ".join(f"{', '.join(fs[1:])} share {h}'s growth, so their drivers and incidence are {h}'s"
+                         for h, fs in groups.items() if len(fs) > 1) + ".", ""]
+    block = None
+    for r in rows:
+        if r["block"] != block:
+            block = r["block"]
+            lines += ["", f"**{block}**", "", head, "|---" * (3 + len(reps)) + "|"]
+        lines.append(f"| {r['name']} | {r['data']} | {r['role']} | "
+                     + " | ".join(r["cells"][f] for f in reps) + " |")
+    lines += ["", "Sources of the model values (regenerate them, then rerun `validate`):",
+              "* normal crypts: `python -m scripts.run_niche_model`, `python -m scripts.niche_competition`"
+              " (human_2d_final);",
+              "* adenomas: recomputed here with the fast size model at fitgrowth's second-stage seeds;",
+              "* genetics: `run_hybrid genetics --fit <id> --colons 300 --mutation-factor M --loh-factor C"
+              " --tag sweep_<id>/M<M>_C<C>`;",
+              "* incidence: `run_hybrid incidence --fit <id> --colons 500 --seed 10<k> --tag"
+              " ensemble/<id>/<id>_s<k>` for k = 1–6, then `incidence-summary --tag ensemble/<id> --figure none`.", ""]
+    VALIDATION_DOC.write_text("\n".join(lines))
 
 
 def advanced(args) -> None:
@@ -1018,9 +1254,11 @@ def main() -> None:
     isum.add_argument("--figure", default="docs/figures/crc_incidence.png",
                       help="where to draw the figure, or 'none' (other fits: don't overwrite the default's)")
     iens = sub.add_parser("incidence-ensemble")
-    iens.add_argument("--summary", nargs="*", default=["E01=M30_C0.6"],
+    iens.add_argument("--summary", nargs="*", default=[],
                       help="FIT=TAG for pooled summaries not at ensemble/<fit>")
     iens.add_argument("--figure", default="docs/figures/crc_incidence_ensemble.png")
+    val = sub.add_parser("validate")
+    val.add_argument("--refresh", action="store_true", help="recompute the cached fast-model read-outs")
     ad = sub.add_parser("advanced")
     ad.add_argument("--index", type=int, required=True)
     ad.add_argument("--days", type=int, default=90)
@@ -1044,7 +1282,7 @@ def main() -> None:
      "summary": summary, "agecurve": agecurve, "fitgrowth": fitgrowth,
      "pool-initiations": pool_initiations, "genetics": genetics,
      "incidence": incidence, "incidence-summary": incidence_summary,
-     "incidence-ensemble": incidence_ensemble}[args.cmd](args)
+     "incidence-ensemble": incidence_ensemble, "validate": validate}[args.cmd](args)
 
 
 if __name__ == "__main__":

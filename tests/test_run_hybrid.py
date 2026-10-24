@@ -124,3 +124,15 @@ def test_adenoma_genetics_calibration_is_tracked_for_the_default_fit():
     cal = rh.json.loads(rh.GENETICS.read_text())["fits"]
     default = rh.json.loads(rh.FITS.read_text())["default"]
     assert {"adenoma_mutation_factor", "adenoma_loh_factor"} <= set(cal[default])
+
+
+def test_every_representative_has_tracked_adenoma_factors_shared_within_its_growth():
+    """validate reads drivers and incidence once per growth group, under its first fit, so
+    fits that share growth must share the inside-adenoma factors too."""
+    d = rh.json.loads(rh.FITS.read_text())
+    cal = rh.json.loads(rh.GENETICS.read_text())["fits"]
+    groups = rh.growth_groups(d["fits"], d["representatives"])
+    assert groups["E01"] == ["E01", "E16", "E20"]          # differ only in histology
+    assert sum(len(fs) for fs in groups.values()) == len(d["representatives"])
+    for head, fs in groups.items():
+        assert all(cal[f] == cal[head] for f in fs)
