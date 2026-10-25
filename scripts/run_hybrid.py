@@ -568,20 +568,22 @@ def lesion_genetics(les, n) -> dict:
     return out
 
 
-def genetics(args) -> None:
+def run_genetics(fit_id: str, mutation_factor: float, loh_factor: float, colons: int, seed: int,
+                 ages=(55, 65, 75, 80)) -> dict:
     """Drivers inside adenomas by size in the crypt-level lesion simulation, pooled over
     ages 55, 65 and 75, against DATA_GENETICS; also when the first crypt in each lesion
-    lost both TP53 and SMAD4 (invasion in the agent model)."""
+    lost both TP53 and SMAD4 (invasion in the agent model). Returns the record `genetics`
+    writes."""
     import time
     from tumorsim.niche_model import LesionPopulation
-    fit = growth_fit(args.fit)
+    fit = growth_fit(fit_id)
     p = fit_params(fit)
-    p.adenoma_mutation_factor, p.adenoma_loh_factor = args.mutation_factor, args.loh_factor
-    rng = np.random.default_rng(args.seed)
-    start, colon_of = draw_lesions(args.colons, fit["multiplier"], rng)
-    les = LesionPopulation(start, p, seed=args.seed)
+    p.adenoma_mutation_factor, p.adenoma_loh_factor = mutation_factor, loh_factor
+    rng = np.random.default_rng(seed)
+    start, colon_of = draw_lesions(colons, fit["multiplier"], rng)
+    les = LesionPopulation(start, p, seed=seed)
     t0, pooled = time.time(), []
-    for age in args.ages:
+    for age in ages:
         les.run(age)
         if age in (55, 65, 75):
             pooled.append(lesion_genetics(les, les.sizes()))
@@ -594,13 +596,19 @@ def genetics(args) -> None:
     invasive = [les.first[(i, "invasive")] for i in range(len(start)) if (i, "invasive") in les.first]
     people = len({int(colon_of[i]) for i in range(len(start)) if (i, "invasive") in les.first})
     res.update(adenomas_lt10mm=int((~big).sum()), adenomas_ge10mm=int(big.sum()),
-               invasive_lesions_by_80=len(invasive), people_invasive_by_80=people / args.colons,
-               colons=args.colons, seconds=time.time() - t0,
-               mutation_factor=args.mutation_factor, loh_factor=args.loh_factor)
-    print(" ".join(f"{k} {v:.3g}" if isinstance(v, float) else f"{k} {v}" for k, v in res.items()))
+               invasive_lesions_by_80=len(invasive), people_invasive_by_80=people / colons,
+               colons=colons, seconds=time.time() - t0,
+               mutation_factor=mutation_factor, loh_factor=loh_factor)
+    return dict(fit=fit, seed=seed, ages=list(ages), invasive_ages=invasive, **res)
+
+
+def genetics(args) -> None:
+    rec = run_genetics(args.fit, args.mutation_factor, args.loh_factor, args.colons, args.seed, args.ages)
+    print(" ".join(f"{k} {v:.3g}" if isinstance(v, float) else f"{k} {v}" for k, v in rec.items()
+                   if k not in ("fit", "seed", "ages", "invasive_ages")))
     dest = OUT / "genetics" / f"{args.tag or 'fit_' + (args.fit or 'default')}.json"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(json.dumps(dict(fit=fit, seed=args.seed, ages=args.ages, invasive_ages=invasive, **res)))
+    dest.write_text(json.dumps(rec))
 
 
 # Colorectal cancer incidence before screening: SEER 1975–1979, first invasive colon or
@@ -629,35 +637,41 @@ def incidence_rates(invasion, colons: int, sojourn_mean: float, rng) -> dict:
     return out
 
 
-def incidence(args) -> None:
+def run_incidence(fit_id: str, mutation_factor: float, loh_factor: float, colons: int, seed: int) -> dict:
     """Predicted colorectal cancer incidence: lesions grown crypt by crypt to 85, invasion
     when a crypt loses both TP53 and SMAD4 on top of APC (genotype.invasive), diagnosis after
-    the preclinical sojourn; compared with SEER 1975–1979. Nothing here is fitted to it."""
+    the preclinical sojourn; compared with SEER 1975–1979. Nothing here is fitted to it.
+    Returns the record `incidence` writes."""
     import time
     from tumorsim.niche_model import LesionPopulation
-    fit = growth_fit(args.fit)
+    fit = growth_fit(fit_id)
     p = fit_params(fit)
-    fid = args.fit or json.loads(FITS.read_text())["default"]
-    cal = json.loads(GENETICS.read_text())["fits"].get(fid, {})
-    p.adenoma_mutation_factor = (args.mutation_factor if args.mutation_factor is not None
-                                 else cal.get("adenoma_mutation_factor", p.adenoma_mutation_factor))
-    p.adenoma_loh_factor = (args.loh_factor if args.loh_factor is not None
-                            else cal.get("adenoma_loh_factor", p.adenoma_loh_factor))
-    rng = np.random.default_rng(args.seed)
-    start, colon_of = draw_lesions(args.colons, fit["multiplier"], rng)
+    p.adenoma_mutation_factor, p.adenoma_loh_factor = mutation_factor, loh_factor
+    rng = np.random.default_rng(seed)
+    start, colon_of = draw_lesions(colons, fit["multiplier"], rng)
     t0 = time.time()
-    les = LesionPopulation(start, p, seed=args.seed)
+    les = LesionPopulation(start, p, seed=seed)
     les.run(85)
-    first = np.full(args.colons, np.inf)
+    first = np.full(colons, np.inf)
     for (i, ev), age in les.first.items():
         if ev == "invasive":
             first[colon_of[i]] = min(first[colon_of[i]], age)
-    res = dict(first_invasion=[None if np.isinf(x) else float(x) for x in first],
-               fit=fit, adenoma_mutation_factor=p.adenoma_mutation_factor,
-               adenoma_loh_factor=p.adenoma_loh_factor, colons=args.colons, seed=args.seed,
-               people_with_invasion_by_85=int(np.isfinite(first).sum()), seconds=time.time() - t0,
-               by_sojourn={str(m): incidence_rates(first, args.colons, m, np.random.default_rng(args.seed + 1))
-                           for m in SOJOURN_MEANS})
+    return dict(first_invasion=[None if np.isinf(x) else float(x) for x in first],
+                fit=fit, adenoma_mutation_factor=p.adenoma_mutation_factor,
+                adenoma_loh_factor=p.adenoma_loh_factor, colons=colons, seed=seed,
+                people_with_invasion_by_85=int(np.isfinite(first).sum()), seconds=time.time() - t0,
+                by_sojourn={str(m): incidence_rates(first, colons, m, np.random.default_rng(seed + 1))
+                            for m in SOJOURN_MEANS})
+
+
+def incidence(args) -> None:
+    fid = args.fit or json.loads(FITS.read_text())["default"]
+    cal = json.loads(GENETICS.read_text())["fits"].get(fid, {})
+    p0 = NicheModelParams()
+    M = (args.mutation_factor if args.mutation_factor is not None
+         else cal.get("adenoma_mutation_factor", p0.adenoma_mutation_factor))
+    C = args.loh_factor if args.loh_factor is not None else cal.get("adenoma_loh_factor", p0.adenoma_loh_factor)
+    res = run_incidence(args.fit, M, C, args.colons, args.seed)
     for m, r in res["by_sojourn"].items():
         print(f"sojourn {m} y: " + "; ".join(f"{k} {v['model']:.1f} (SEER {v['seer']:.1f}, {v['cases']} cases)"
                                              for k, v in r.items() if k != "cumulative_by_80")
@@ -774,6 +788,208 @@ def incidence_ensemble(args) -> None:
                  color=INK, x=0.01, ha="left")
     fig.savefig(args.figure, dpi=140)
     print(f"wrote {args.figure}")
+
+
+# ---------------------------------------------------------------- the whole ensemble
+# Every growth setting of the ensemble at several inside-adenoma mutation factors M: C is
+# found along a fixed ladder until pooled 18q (SMAD4) loss crosses its size-weighted target
+# (the rule of "A cancer endpoint, predicted"), with common random numbers (one seed, 300
+# colons, as the representative sweeps), then incidence is pooled over fresh seeds. An M is
+# admissible if TP53 loss stays rare in adenomas (17p loss is "usually only in carcinomas").
+LOH_LADDER = (0.1, 0.15, 0.2, 0.3, 0.45, 0.6, 0.8, 1.0, 1.3, 1.6, 2.0, 2.5, 3.0, 4.0, 5.0)
+ENSEMBLE_M = (15.0, 30.0, 60.0)
+CAL_SEED, CAL_COLONS, INCIDENCE_SEED = 7, 300, 101
+TP53_RARE = 0.10                 # pooled TP53 hits in adenomas above this rule an M out
+ENS = OUT / "incidence" / "ensemble_m"
+
+
+def ensemble_groups(d: dict) -> dict[str, list[str]]:
+    """All fits by growth, each group headed by a representative where it has one."""
+    reps = d["representatives"]
+    return growth_groups(d["fits"], list(reps) + [f for f in d["fits"] if f not in reps])
+
+
+def smad4_gap(rec: dict) -> float:
+    """Pooled SMAD4 loss in adenomas minus the data's two size classes weighted by the run's
+    own size mix."""
+    nl, ng = rec["adenomas_lt10mm"], rec["adenomas_ge10mm"]
+    pooled = (rec["smad4_lt10mm"] * nl + rec["smad4_ge10mm"] * ng) / (nl + ng)
+    return pooled - (DATA_GENETICS["smad4_lt10mm"] * nl + DATA_GENETICS["smad4_ge10mm"] * ng) / (nl + ng)
+
+
+def tp53_pooled(rec: dict) -> float:
+    nl, ng = rec["adenomas_lt10mm"], rec["adenomas_ge10mm"]
+    return (rec["tp53_lt10mm"] * nl + rec["tp53_ge10mm"] * ng) / (nl + ng)
+
+
+def next_loh(gaps: dict[float, float], M: float) -> float | None:
+    """Next C on the ladder for one (growth, M), from the SMAD4 gaps found so far; None once
+    two neighbouring rungs bracket the target (or the ladder ends). Starts at 18 / M, since
+    18q loss grows with M·C (0.6 at M = 30)."""
+    if not gaps:
+        return min(LOH_LADDER, key=lambda c: abs(np.log(c * M / 18)))
+    i = {c: LOH_LADDER.index(c) for c in gaps}
+    below, above = [c for c, g in gaps.items() if g < 0], [c for c, g in gaps.items() if g >= 0]
+    if below and above:
+        lo, hi = i[max(below)], i[min(above)]
+        if hi <= lo + 1:                              # bracketed (or noise reversed the order)
+            return None
+        step = LOH_LADDER[(lo + hi) // 2]
+    else:
+        k = min(i.values()) - 1 if above else max(i.values()) + 1
+        step = LOH_LADDER[k] if 0 <= k < len(LOH_LADDER) else None
+    return step if step not in gaps else None
+
+
+def chosen_loh(gaps: dict[float, float]) -> float:
+    return min(gaps, key=lambda c: abs(gaps[c]))
+
+
+def _cal_path(head: str, M: float, C: float) -> Path:
+    return OUT / "genetics" / f"sweep_{head}" / f"M{M:g}_C{C:g}.json"
+
+
+def _inc_dir(head: str, M: float, C: float) -> Path:
+    return ENS / head / f"M{M:g}_C{C:g}"
+
+
+def _write_atomic(path: Path, rec: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rec))
+    tmp.replace(path)
+
+
+def _ensemble_job(job: tuple) -> tuple:
+    kind, head, M, C, seed, colons, path = job
+    rec = (run_genetics(head, M, C, colons, seed) if kind == "genetics"
+           else run_incidence(head, M, C, colons, seed))
+    _write_atomic(Path(path), rec)
+    return job, rec["seconds"]
+
+
+def ensemble_state(heads, Ms, people: int) -> dict:
+    """Where every (growth, M) chain stands, from the files on disk."""
+    state = {}
+    for h in heads:
+        for M in Ms:
+            gaps, recs = {}, {}
+            for C in LOH_LADDER:
+                if _cal_path(h, M, C).exists():
+                    recs[C] = json.loads(_cal_path(h, M, C).read_text())
+                    gaps[C] = smad4_gap(recs[C])
+            nxt = next_loh(gaps, M)
+            C = chosen_loh(gaps) if gaps and nxt is None else None
+            runs = sorted(_inc_dir(h, M, C).glob("*.json")) if C is not None else []
+            state[(h, M)] = dict(gaps=gaps, next=nxt, C=C, records=recs, incidence_runs=runs,
+                                 people=sum(len(json.loads(p.read_text())["first_invasion"]) for p in runs))
+    return state
+
+
+def ensemble(args) -> None:
+    """Calibrate C at each M for every growth setting and pool incidence for each admissible
+    one (TP53 loss rare in adenomas), as many
+    runs at once as --workers, heaviest first, holding new runs while free memory is low.
+    Resumable: every run writes its own file, and finished runs are never repeated. Launch
+    detached (setsid nohup), since a session ending kills its background jobs."""
+    import multiprocessing
+    import time
+    from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+    d = json.loads(FITS.read_text())
+    groups = ensemble_groups(d)
+    heads = args.fits or list(groups)
+    cost = lambda h, M: d["fits"][h]["multiplier"] * d["fits"][h]["saturation"] ** 0.5 * M  # noqa: E731
+
+    def runnable(state, inflight) -> list[tuple]:
+        busy = {(j[0], j[1], j[2]) for j in inflight.values()}
+        seeds_busy = {(j[1], j[2], j[3], j[4]) for j in inflight.values() if j[0] == "incidence"}
+        jobs = []
+        for (h, M), s in state.items():
+            if s["next"] is not None and ("genetics", h, M) not in busy:
+                jobs.append(("genetics", h, M, s["next"], CAL_SEED, CAL_COLONS, str(_cal_path(h, M, s["next"]))))
+            elif s["C"] is not None and tp53_pooled(s["records"][s["C"]]) <= TP53_RARE:
+                have = s["people"] + args.colons * sum(1 for x in seeds_busy if x[:3] == (h, M, s["C"]))
+                used = {int(p.stem[1:]) for p in s["incidence_runs"]} | {x[3] for x in seeds_busy if x[:3] == (h, M, s["C"])}
+                seed = INCIDENCE_SEED
+                while have < args.people:
+                    while seed in used:
+                        seed += 1
+                    used.add(seed)
+                    jobs.append(("incidence", h, M, s["C"], seed, args.colons,
+                                 str(_inc_dir(h, M, s["C"]) / f"s{seed}.json")))
+                    have += args.colons
+        return sorted(jobs, key=lambda j: -cost(j[1], j[2]))
+
+    def free_gb() -> float:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable"):
+                return int(line.split()[1]) / 2 ** 20
+        return float("inf")
+
+    state = ensemble_state(heads, args.M, args.people)
+    todo = runnable(state, {})
+    print(f"{len(heads)} growth settings × M {list(args.M)}: {len(todo)} runs can start now "
+          f"(more follow as C searches step on)", flush=True)
+    if args.dry_run:
+        for j in todo:
+            print("  ", j[:6])
+        return
+    inflight, t0 = {}, time.time()
+    with ProcessPoolExecutor(args.workers, mp_context=multiprocessing.get_context("spawn")) as ex:
+        while True:
+            todo = runnable(state, inflight)
+            while todo and len(inflight) < args.workers and (free_gb() >= args.min_free_gb or not inflight):
+                job = todo.pop(0)
+                inflight[ex.submit(_ensemble_job, job)] = job
+                print(f"[{(time.time() - t0) / 3600:5.2f} h] start {job[0]} {job[1]} M{job[2]:g} C{job[3]:g} "
+                      f"seed {job[4]} ({len(inflight)} running, {free_gb():.0f} GB free)", flush=True)
+            if not inflight:
+                break
+            done, _ = wait(inflight, timeout=300, return_when=FIRST_COMPLETED)
+            for fut in done:
+                job = inflight.pop(fut)
+                try:
+                    _, seconds = fut.result()
+                    print(f"[{(time.time() - t0) / 3600:5.2f} h] done  {job[0]} {job[1]} M{job[2]:g} "
+                          f"C{job[3]:g} seed {job[4]} in {seconds / 60:.0f} min", flush=True)
+                except Exception as e:                  # noqa: BLE001 - log and carry on
+                    print(f"FAILED {job[:5]}: {e!r}", flush=True)
+            state = ensemble_state(heads, args.M, args.people)
+    print("all runs done; next: run_hybrid ensemble-summary", flush=True)
+
+
+def ensemble_summary(args) -> None:
+    """Per growth setting and M: the chosen C, adenoma drivers, whether TP53 stays rare, and
+    incidence pooled over its runs; written to outputs/hybrid/incidence/ensemble_m/summary.json."""
+    d = json.loads(FITS.read_text())
+    groups = ensemble_groups(d)
+    state = ensemble_state(list(groups), args.M, 0)
+    out = []
+    for (h, M), s in state.items():
+        row = dict(head=h, fits=groups[h], M=M, C=s["C"], searching=s["next"],
+                   gaps={str(c): g for c, g in s["gaps"].items()})
+        if s["C"] is not None:
+            rec = s["records"][s["C"]]
+            row.update({k: rec[k] for k in ("kras_lt10mm", "kras_ge10mm", "smad4_lt10mm", "smad4_ge10mm",
+                                             "tp53_lt10mm", "tp53_ge10mm", "adenomas_lt10mm", "adenomas_ge10mm")})
+            row["tp53_pooled"] = tp53_pooled(rec)
+            row["admissible"] = row["tp53_pooled"] <= TP53_RARE
+            if s["people"]:
+                first = np.array([np.inf if x is None else x for p in s["incidence_runs"]
+                                  for x in json.loads(p.read_text())["first_invasion"]])
+                row["people"] = len(first)
+                row["by_sojourn"] = {str(m): incidence_rates(first, len(first), m, np.random.default_rng(1))
+                                     for m in SOJOURN_MEANS}
+        out.append(row)
+        inc = row.get("by_sojourn", {}).get("2.0")
+        print(f"{h:>4} M{M:<3g} C {row['C'] if row['C'] is not None else '…':<5} "
+              + (f"KRAS ≥1cm {row['kras_ge10mm']:.2f} TP53 {row['tp53_pooled']:.2f}"
+                 f"{'' if row['admissible'] else ' (not rare)'} " if row["C"] is not None else "")
+              + (" ".join(f"{k} {v['model']:.0f}" for k, v in inc.items() if k != "cumulative_by_80")
+                 + f" [{row['people']} people]" if inc else ""))
+    ENS.mkdir(parents=True, exist_ok=True)
+    (ENS / "summary.json").write_text(json.dumps(out, indent=1))
+    print(f"wrote {ENS / 'summary.json'}")
 
 
 # ---------------------------------------------------------------- validation
@@ -1257,6 +1473,16 @@ def main() -> None:
     iens.add_argument("--summary", nargs="*", default=[],
                       help="FIT=TAG for pooled summaries not at ensemble/<fit>")
     iens.add_argument("--figure", default="docs/figures/crc_incidence_ensemble.png")
+    ens = sub.add_parser("ensemble")
+    ens.add_argument("--M", type=float, nargs="+", default=list(ENSEMBLE_M), help="mutation factors")
+    ens.add_argument("--fits", nargs="*", default=[], help="growth-group heads (default: all)")
+    ens.add_argument("--people", type=int, default=1500, help="people per incidence estimate")
+    ens.add_argument("--colons", type=int, default=300, help="colons per incidence run")
+    ens.add_argument("--workers", type=int, default=11)
+    ens.add_argument("--min-free-gb", type=float, default=8.0, help="hold new runs below this free memory")
+    ens.add_argument("--dry-run", action="store_true")
+    esum = sub.add_parser("ensemble-summary")
+    esum.add_argument("--M", type=float, nargs="+", default=list(ENSEMBLE_M))
     val = sub.add_parser("validate")
     val.add_argument("--refresh", action="store_true", help="recompute the cached fast-model read-outs")
     ad = sub.add_parser("advanced")
@@ -1282,7 +1508,8 @@ def main() -> None:
      "summary": summary, "agecurve": agecurve, "fitgrowth": fitgrowth,
      "pool-initiations": pool_initiations, "genetics": genetics,
      "incidence": incidence, "incidence-summary": incidence_summary,
-     "incidence-ensemble": incidence_ensemble, "validate": validate}[args.cmd](args)
+     "incidence-ensemble": incidence_ensemble, "validate": validate, "ensemble": ensemble,
+     "ensemble-summary": ensemble_summary}[args.cmd](args)
 
 
 if __name__ == "__main__":

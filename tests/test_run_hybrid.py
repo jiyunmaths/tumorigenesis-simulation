@@ -136,3 +136,18 @@ def test_every_representative_has_tracked_adenoma_factors_shared_within_its_grow
     assert sum(len(fs) for fs in groups.values()) == len(d["representatives"])
     for head, fs in groups.items():
         assert all(cal[f] == cal[head] for f in fs)
+
+
+def test_loh_search_steps_toward_the_target_and_stops_when_bracketed():
+    assert rh.next_loh({}, 30.0) == 0.6 and rh.next_loh({}, 15.0) == 1.3     # 18 / M on the ladder
+    assert rh.next_loh({0.6: 0.03}, 30.0) == 0.45                            # too much 18q loss: lower
+    assert rh.next_loh({0.6: -0.04}, 30.0) == 0.8                            # too little: higher
+    assert rh.next_loh({0.45: -0.1, 0.6: 0.03}, 30.0) is None                # neighbouring rungs bracket it
+    assert rh.next_loh({0.3: -0.1, 1.0: 0.2}, 30.0) == 0.6                   # bisect a wide bracket
+    assert rh.next_loh({0.1: 0.5}, 30.0) is None                             # end of the ladder
+    assert rh.chosen_loh({0.45: -0.1, 0.6: 0.03}) == 0.6
+
+
+def test_smad4_gap_weights_the_data_by_the_runs_size_mix():
+    rec = dict(adenomas_lt10mm=75, adenomas_ge10mm=25, smad4_lt10mm=0.2, smad4_ge10mm=0.2)
+    assert rh.smad4_gap(rec) == pytest.approx(0.2 - (0.75 * 0.12 + 0.25 * 0.47))
