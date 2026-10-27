@@ -113,6 +113,23 @@ def test_lesions_grow_from_one_crypt_and_can_be_lost():
     assert len(sizes) == 200 and sizes.sum() == len(les.geno)
 
 
+def test_kras_first_lesions_start_kras_mutant_and_the_defaults_leave_runs_unchanged():
+    from tumorsim.niche_model import LesionPopulation
+    kras = bit("KRAS", 0)
+    base = NicheModelParams(apc_fission_factor=20.0, lesion_arrest_per_year=0.0)
+    first = LesionPopulation(np.zeros(400), NicheModelParams(**{**base.__dict__, "kras_first_fraction": 0.5}), seed=2)
+    first.run(0.25)
+    founders = first.geno[np.isin(first.lesion, np.flatnonzero(first.kras_first))]
+    assert 150 < first.kras_first.sum() < 250 and ((founders & kras) != 0).all()
+    assert ((first.geno[~np.isin(first.lesion, np.flatnonzero(first.kras_first))] & kras) == 0).mean() > 0.99
+    # q = 0 draws nothing and k_L = None is the normal-mucosa factor: both leave runs as before
+    runs = []
+    for p in (base, NicheModelParams(**{**base.__dict__, "lesion_kras_factor": base.kras_fission_factor})):
+        runs.append(LesionPopulation(np.zeros(100), p, seed=4))   # seeds numba's global stream
+        runs[-1].run(5.0)
+    assert np.array_equal(runs[0].geno, runs[1].geno) and runs[0].sizes().sum() > 100
+
+
 def test_compiled_lesion_fission_rates_equal_the_numpy_rule():
     """The compiled per-crypt rates must equal lesion_boost × the KRAS factor bit for bit,
     so that results do not depend on which implementation ran."""

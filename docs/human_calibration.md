@@ -687,6 +687,89 @@ python -m scripts.run_hybrid ensemble-summary
 python -m scripts.run_hybrid validate
 ```
 
+## A KRAS mechanism, first look (E01)
+
+The ensemble leaves KRAS in large adenomas at about 0.3 where incidence fits (data:
+0.20 below 1 cm, 0.55 at 1 cm or more). In E01 at M = 30, C = 0.6, 95 % of ≥ 1 cm adenomas
+hold a KRAS clone by 75, but 70 % hold it below the 10 % detection threshold. Small
+adenomas rarely have one. The 10× fission factor multiplies a lesion rate of about 0.7 %
+a year, and three quarters of adenomas are arrested, so KRAS clones spread slowly. Two
+parameters of the crypt-level lesions (`NicheModelParams`) test two mechanisms:
+
+* `lesion_kras_factor` k_L: how much faster a KRAS-mutant lesion crypt divides
+  (default: Nicholson's normal-mucosa 10, carried into adenomas by assumption). k_L above
+  10 with no KRAS-first lesions is the **growth advantage**.
+* `kras_first_fraction` q: the share of lesions that start in a KRAS-mutant crypt (APC loss
+  inside a KRAS patch). q > 0 is **KRAS-first**.
+
+`run_hybrid kras` scans q × k_L. Each point runs 2 × 500 colons, with genetics pooled at
+55, 65 and 75. It also gives the read-outs the growth fit was fitted to (prevalence,
+advanced histology, growth), from the crypt-level lesions and scored as in `fitgrowth`.
+Runs whose lesions pass 40 million crypts stop and are marked exploded. Pooled KRAS
+(weighted by each run's size mix) is the calibration target. The < 1 / ≥ 1 cm split and
+the growth misfit are the tests. Incidence is not used.
+
+| q | k_L | KRAS < 1 / ≥ 1 cm | pooled gap | growth misfit | advanced at 75 (data 9.5 %) |
+|---|---|---|---|---|---|
+| 0 | 1 / 2 / 3 | 0.00 / 0.00 – 0.01 / 0.02 | −0.28 | 1.1–2.2 | 9.6–10.5 % |
+| 0 | 10 (current) | 0.01 / 0.25 | −0.22 | 2.1 | 11.4 % |
+| 0 | 20, 40 | exploded by 65 and 51 | | | |
+| 0.3 | 1 | 0.29 / 0.34 | +0.01 | 1.4 | 10.7 % |
+| 0.2 | 1.5 | 0.32 / 0.35 | +0.04 | 1.7 | 12.1 % |
+| 0.1 | 2 | 0.24 / 0.35 | −0.03 | 4.7 | 13.2 % |
+| 0.05 | 3 | 0.20 / 0.38 | −0.06 | 8.1 | 14.3 % |
+| 0.1–0.3 | 2–3 | 0.38–0.69 / 0.49–0.81 | +0.12 to +0.42 | 8.6–120 | 16–31 % |
+| > 0 | ≥ 10 | exploded (by 43–68) | | | |
+
+(q 0.05–0.3 at k_L 1.5–3 are all scanned; the table shows the points nearest a zero
+pooled gap. At k_L = 1 KRAS has no effect on growth, so all q give the same read-outs.
+Identical models score 1.4 and 2.2 on different seeds, so misfit differences below
+about 1 are noise. E01's own misfit is about 1.1.)
+
+What it shows:
+* **The growth advantage alone fails.** Up to k_L = 3, KRAS stays below 0.02 in both size
+  classes. At 10, KRAS reaches 0.25 in large adenomas and none in small ones. Above 10,
+  lesions run away, because the KRAS factor multiplies the APC boost and nothing caps it.
+  The current default already grows one lesion to 2 million crypts by 75.
+* **KRAS-first lesions fit the pooled KRAS share without touching growth.** With no
+  advantage inside lesions (k_L = 1), q ≈ 0.3 fits pooled KRAS, and SMAD4, TP53 and the
+  growth read-outs stay unchanged. But KRAS is flat by size (0.29 / 0.34).
+* **A size gradient costs the growth fit.** Along the zero-gap curve, the ratio of KRAS in
+  ≥ 1 cm to < 1 cm adenomas rises from 1.2 (k_L 1) to 1.9 (k_L 3), against 2.75 in the
+  data. Meanwhile the misfit rises from 1.4 to 8, because faster KRAS-first lesions add
+  advanced adenomas (14 % at 75 against 9.5 %). With growth held fixed, no point gives
+  both. A gradient needs KRAS-first lesions that grow faster, with the rest of the growth
+  refitted around them.
+
+Incidence was predicted afterwards at the calibrated point (q = 0.3, k_L = 1), on the same
+fit, M, C, seeds and people as the ensemble run (6 × 500 colons, seeds 101–106). KRAS
+does not enter invasion, so at k_L = 1 this is the effect of removing KRAS's advantage
+inside lesions:
+
+| per 100,000 per year, sojourn 2 y (3 y) | 20–49 | 50–59 | 60–69 | 70–84 |
+|---|---|---|---|---|
+| SEER 1975–79 | 6.8 (3.4–10.1) | 70 (48–91) | 168 (129–207) | 344 (291–403) |
+| E01, q 0, k_L 10 (ensemble) | 16 (14) | 101 (81) | 188 (194) | 386 (373) |
+| E01, q 0.3, k_L 1 | 18 (14) | 64 (74) | 177 (156) | 297 (298) |
+
+Incidence falls by about a quarter at 70–84 (164 to 127 cases, about 2 Poisson
+SE) and stays inside SEER's tolerance at every band from 50. Early onset stays about
+2.5× too high, so the giant KRAS lesions do not cause it. The calibrated KRAS-first point
+therefore costs nothing against incidence, but it does not explain the size gradient.
+q = 0.3 also needs independent support: KRAS-mutant crypts are rare in normal mucosa, so
+lesions would have to arise in KRAS patches far more readily than elsewhere.
+
+Next: refit growth with a KRAS-first subpopulation (q, k_L ≈ 1.5–3 jointly with the growth
+parameters, against prevalence, histology and KRAS by size), with a cap on the lesion
+KRAS boost so k_L cannot run away. Then repeat for E03, E09 and E13.
+
+Commands:
+
+```bash
+OMP_NUM_THREADS=1 setsid nohup python -m scripts.run_hybrid kras --fit E01 --q 0 0.05 0.1 0.2 0.3 --k 1 1.5 2 3 10 20 40 > outputs/hybrid/logs/kras_E01.log 2>&1 < /dev/null &
+python -m scripts.run_hybrid kras-incidence --fit E01 --q 0.3 --k 1
+```
+
 ## Proposed order
 
 1. ~~Niche turnover (targets 6–8)~~ done in 2D (λ; conversion time still to test).
@@ -714,5 +797,10 @@ python -m scripts.run_hybrid validate
    at M = 15, 30, 60, incidence pins M near 30 for every growth setting. At M = 30, 4
    settings (21 of 65 fits, all with saturation 3,000) are inside SEER from 50 to 84, and
    the rest are too high. KRAS in large adenomas stays at about 0.3 against 0.55 wherever
-   incidence fits. Next: a KRAS mechanism (growth advantage or KRAS-first lesions), then
+   incidence fits.
+8. KRAS mechanism (E01): a growth advantage alone gives no KRAS in small adenomas and
+   runs away above k_L 10. KRAS-first lesions (q ≈ 0.3, no advantage inside lesions) fit
+   pooled KRAS with growth unchanged, and incidence then lies inside SEER from 50 to 84.
+   But KRAS is flat by size. The size gradient needs faster KRAS-first lesions, and that
+   inflates prevalence unless growth is refitted with them. Next: that joint refit, then
    early-onset incidence.

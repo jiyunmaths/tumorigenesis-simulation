@@ -126,6 +126,13 @@ class NicheModelParams:
     # crypts mutating like normal ones.
     adenoma_mutation_factor: float = 1.0
     adenoma_loh_factor: float = 0.0
+    # KRAS inside lesions (LesionPopulation only). A KRAS-mutant lesion crypt divides
+    # lesion_kras_factor times faster than the lesion rule gives (None: kras_fission_factor,
+    # Nicholson's normal-mucosa value, assumed to carry over), and a fraction
+    # kras_first_fraction of lesions start in a KRAS-mutant crypt (APC loss inside a KRAS
+    # patch; 0: none). Two candidate mechanisms for KRAS in adenomas.
+    kras_first_fraction: float = 0.0
+    lesion_kras_factor: float | None = None
     # Per-allele mutation probabilities per stem-cell division, from the genome-wide rate
     # (see HUMAN_RATES_PER_YEAR). Nicholson et al.'s marker-gene rate, 4.44e-6 per
     # division, predicts 15 % of crypts with a fixed driver by age 50 (observed ≈ 1 %).
@@ -450,6 +457,9 @@ class LesionPopulation:
         self.factor = self.p.apc_fission_factor * np.exp(
             self.p.apc_fission_sigma * self.rng.standard_normal(len(self.start)))
         self.arrested = np.zeros(len(self.start), bool)
+        # drawn only when used, so runs without KRAS-first lesions keep their random stream
+        self.kras_first = (self.rng.random(len(self.start)) < self.p.kras_first_fraction
+                           if self.p.kras_first_fraction > 0 else np.zeros(len(self.start), bool))
         n = self.p.n_stem
         self.geno = np.empty((0, n), self.GENO_DTYPE)
         self._no_clone = np.empty((0, n), np.int64)
@@ -475,8 +485,9 @@ class LesionPopulation:
             dt = min(step, until - self.t)
             new = np.flatnonzero((self.start >= self.t) & (self.start < self.t + dt))
             if len(new):                                  # lesions starting now
-                self.geno = np.vstack([self.geno, np.full((len(new), p.n_stem), apc_null,
-                                                          self.GENO_DTYPE)])
+                founder = np.where(self.kras_first[new], apc_null | bit("KRAS", 0), apc_null)
+                self.geno = np.vstack([self.geno, np.repeat(founder.astype(self.GENO_DTYPE)[:, None],
+                                                            p.n_stem, axis=1)])
                 self.lesion = np.concatenate([self.lesion, new.astype(self.lesion.dtype)])
             if len(self.geno):
                 _evolve(self.geno, self._no_clone, dt, *args)
@@ -495,7 +506,9 @@ class LesionPopulation:
         rate = _lesion_fission_rates(self.geno, self.lesion,
                                      np.bincount(self.lesion, minlength=len(self.start)),
                                      self.factor, self.arrested, p.fission_per_year,
-                                     p.kras_fission_factor, p.lesion_saturation_crypts,
+                                     p.kras_fission_factor if p.lesion_kras_factor is None
+                                     else p.lesion_kras_factor,
+                                     p.lesion_saturation_crypts,
                                      bit("KRAS", 0) | bit("KRAS", 1), bit("APC", 0) | bit("APC", 1))
         # copies per crypt over the step: Poisson with mean e^(rate·dt) − 1, which matches
         # continuous growth on average (one Bernoulli fission per step undercounts it)

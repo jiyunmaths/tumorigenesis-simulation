@@ -611,6 +611,201 @@ def genetics(args) -> None:
     dest.write_text(json.dumps(rec))
 
 
+# ---------------------------------------------------------------- KRAS mechanisms
+# Two ways KRAS could reach the adenoma data: lesions that start in KRAS-mutant crypts
+# (q, kras_first_fraction) and a stronger fission advantage for KRAS-mutant crypts inside
+# lesions (k_L, lesion_kras_factor; the current model carries Nicholson's normal-mucosa 10
+# over). Scanned jointly: q = 0, k_L > 10 is the growth advantage alone; q > 0 is
+# KRAS-first lesions, which at k_L = 10 grow ten times faster than the fitted growth.
+KRAS_FIRST = (0.0, 0.05, 0.1, 0.2, 0.3)
+KRAS_LESION_FACTOR = (1.0, 3.0, 10.0, 20.0, 40.0)
+KRAS_MAX_CRYPTS = 40_000_000     # stop a run whose lesions outgrow this (about 0.6 GB)
+KRAS = OUT / "kras"
+
+
+def pooled_gap(rec: dict, gene: str) -> float:
+    """A driver's pooled share in adenomas minus the data's two size classes, both
+    weighted by the run's own size mix."""
+    nl, ng = rec["adenomas_lt10mm"], rec["adenomas_ge10mm"]
+    model = (rec[f"{gene}_lt10mm"] * nl + rec[f"{gene}_ge10mm"] * ng) / (nl + ng)
+    return model - (DATA_GENETICS[f"{gene}_lt10mm"] * nl + DATA_GENETICS[f"{gene}_ge10mm"] * ng) / (nl + ng)
+
+
+def run_kras(fit_id: str, mutation_factor: float, loh_factor: float, colons: int, seed: int,
+             kras_first: float, lesion_kras: float) -> dict:
+    """Drivers by size in the crypt-level lesions with q KRAS-first lesions and lesion KRAS
+    factor k_L, as in run_genetics (pooled at 55, 65, 75), and, since both change growth,
+    the read-outs the growth fit was fitted to (prevalence, advanced histology by largest
+    adenoma, size mix, 6–9 mm growth), scored exactly as fitgrowth scores the fast model.
+    Stops early, marked exploded, once the lesions hold KRAS_MAX_CRYPTS crypts. colons must
+    be a multiple of BLOCKS_PER_REP."""
+    import time
+    from tumorsim.niche_model import LesionPopulation
+    fit = growth_fit(fit_id)
+    p = fit_params(fit)
+    p.adenoma_mutation_factor, p.adenoma_loh_factor = mutation_factor, loh_factor
+    p.kras_first_fraction, p.lesion_kras_factor = kras_first, lesion_kras
+    rng = np.random.default_rng(seed)
+    start, colon_of = draw_lesions(colons, fit["multiplier"], rng)
+    les = LesionPopulation(start, p, seed=seed)
+    ages = sorted(set(DATA_ADV) | set(DATA_ANY) | set(HIST_AGE_WEIGHTS) | {SCREEN_AGE, SCREEN_AGE + FOLLOW_UP_Y})
+    base = dict(fit=fit, seed=seed, colons=colons, kras_first=kras_first, lesion_kras=lesion_kras,
+                mutation_factor=mutation_factor, loh_factor=loh_factor,
+                kras_first_lesions=int(les.kras_first.sum()), lesions=len(start))
+    t0, S, E, pooled = time.time(), {}, {}, []
+    for age in ages:
+        while les.t < age - 1e-9:                     # whole years, so the step grid is unchanged
+            les.run(min(np.floor(les.t + 1e-9) + 1, age))
+            if len(les.geno) > KRAS_MAX_CRYPTS:
+                return dict(base, exploded=True, exploded_at=les.t, seconds=time.time() - t0)
+        S[age], E[age] = les.sizes(), les.exposure.copy()
+        if age in (55, 65, 75):
+            pooled.append(lesion_genetics(les, S[age]))
+    pool = {k: np.concatenate([x[k] for x in pooled]) for k in pooled[0]}
+    big = pool["crypts"] >= ADVANCED
+    res = {}
+    for g in ("kras", "smad4", "tp53"):
+        hit = pool[g] >= DETECT
+        res[f"{g}_lt10mm"], res[f"{g}_ge10mm"] = float(hit[~big].mean()), float(hit[big].mean())
+    res.update(adenomas_lt10mm=int((~big).sum()), adenomas_ge10mm=int(big.sum()))
+    reads = dict(zip(TARGET_KEYS, readout(block_values(S, E, colon_of, colons, [fit["hist_rate"]]).mean(0))[0].tolist()))
+    reads.update(size_and_growth(S, colon_of, colons))
+    return dict(base, exploded=False, **res, readouts=reads, largest=int(S[75].max()),
+                seconds=time.time() - t0)
+
+
+def _kras_job(job: tuple) -> tuple:
+    fit_id, M, C, colons, seed, q, k, path = job
+    rec = run_kras(fit_id, M, C, colons, seed, q, k)
+    _write_atomic(Path(path), rec)
+    return job, rec
+
+
+def kras_path(fit_id: str, M: float, C: float, q: float, k: float, seed: int, colons: int) -> Path:
+    return KRAS / fit_id / f"M{M:g}_C{C:g}" / f"q{q:g}_k{k:g}_n{colons}_s{seed}.json"
+
+
+def kras_rows(recs_by_point: dict) -> list[dict]:
+    """Pool each (q, k_L) point's runs: drivers weighted by adenoma counts, read-outs
+    averaged, the KRAS and SMAD4 gaps and the misfit at the fit's histology scale."""
+    rows = []
+    for (q, k), rs in recs_by_point.items():
+        if any(r["exploded"] for r in rs):
+            rows.append(dict(q=q, k=k, exploded=True,
+                             exploded_at=next((r["exploded_at"] for r in rs if r.get("exploded_at")), None)))
+            continue
+        nl, ng = (sum(r[c] for r in rs) for c in ("adenomas_lt10mm", "adenomas_ge10mm"))
+        row = dict(q=q, k=k, exploded=False, adenomas_lt10mm=nl, adenomas_ge10mm=ng,
+                   **{f"{g}_{c}": sum(r[f"{g}_{c}"] * r[f"adenomas_{c}"] for r in rs) / max(n, 1)
+                      for g in ("kras", "smad4", "tp53") for c, n in (("lt10mm", nl), ("ge10mm", ng))},
+                   readouts={key: float(np.mean([r["readouts"][key] for r in rs])) for key in rs[0]["readouts"]},
+                   largest=max(r["largest"] for r in rs))
+        fit = rs[0]["fit"]
+        scale = 1.0 if "1.0" in fit["hist_scales"] else min(float(x) for x in fit["hist_scales"])
+        row.update(kras_gap=pooled_gap(row, "kras"), smad4_gap=pooled_gap(row, "smad4"),
+                   misfit=calibration_loss(row["readouts"], scale), misfit_x1=calibration_loss(row["readouts"], 1.0))
+        rows.append(row)
+    return rows
+
+
+def kras_cmd(args) -> None:
+    """Scan KRAS-first fraction q × lesion KRAS factor k_L for one fit at its tracked M and
+    C (or --M, --C): drivers by size and the fitted read-outs per point, pooled over seeds,
+    with the misfit at the fit's histology scale. Resumable: finished runs are read back.
+    A point at least as heavy in q and k_L as one that exploded is skipped as exploded."""
+    import multiprocessing
+    from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+    fid = args.fit or json.loads(FITS.read_text())["default"]
+    cal = json.loads(GENETICS.read_text())["fits"][fid]
+    M = args.M if args.M is not None else cal["adenoma_mutation_factor"]
+    C = args.C if args.C is not None else cal["adenoma_loh_factor"]
+    points = [(q, k) for q in args.q for k in args.k]
+    jobs = [(fid, M, C, args.colons, seed, q, k, str(kras_path(fid, M, C, q, k, seed, args.colons)))
+            for q, k in points for seed in args.seeds]
+    recs = {j: json.loads(Path(j[7]).read_text()) for j in jobs if Path(j[7]).exists()}
+    todo = sorted((j for j in jobs if j not in recs), key=lambda j: (j[5] * j[6], j[6]))  # light first
+    exploded = {(j[5], j[6]) for j, r in recs.items() if r["exploded"]}
+    if todo:
+        print(f"{len(todo)} runs ({len(recs)} done already)", flush=True)
+        with ProcessPoolExecutor(args.workers, mp_context=multiprocessing.get_context("spawn")) as ex:
+            inflight = {}
+            while todo or inflight:
+                while todo and len(inflight) < args.workers:
+                    j = todo.pop(0)
+                    if any(j[5] >= q and j[6] >= k for q, k in exploded):
+                        recs[j] = dict(exploded=True, exploded_at=None, skipped=True)
+                        continue
+                    inflight[ex.submit(_kras_job, j)] = j
+                if not inflight:
+                    break
+                done, _ = wait(inflight, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    j = inflight.pop(fut)
+                    _, recs[j] = fut.result()
+                    if recs[j]["exploded"]:
+                        exploded.add((j[5], j[6]))
+                    print(f"  q {j[5]:g} k_L {j[6]:g} seed {j[4]}: "
+                          + ("exploded" if recs[j]["exploded"] else "done")
+                          + f" in {recs[j]['seconds'] / 60:.0f} min", flush=True)
+    rows = kras_rows({pt: [recs[j] for j in jobs if (j[5], j[6]) == pt] for pt in points})
+    for row in rows:
+        if row["exploded"]:
+            print(f"q {row['q']:<4g} k_L {row['k']:<3g} exploded (lesions past {KRAS_MAX_CRYPTS:,} crypts"
+                  + (f" at {row['exploded_at']:.0f})" if row["exploded_at"] else ")"))
+            continue
+        r = row["readouts"]
+        print(f"q {row['q']:<4g} k_L {row['k']:<3g} KRAS {row['kras_lt10mm']:.2f} / {row['kras_ge10mm']:.2f} "
+              f"(gap {row['kras_gap']:+.2f})  SMAD4 gap {row['smad4_gap']:+.2f}  "
+              f"TP53 {row['tp53_lt10mm']:.2f}/{row['tp53_ge10mm']:.2f}  adv "
+              + " ".join(f"{100 * r[f'advanced_{a}']:.1f}" for a in DATA_ADV)
+              + f"  any {100 * r['any_45']:.0f} {100 * r['any_55']:.0f}  hist "
+              + " ".join(f"{100 * r[key]:.0f}" for key in TARGET_KEYS if key.startswith("hist_"))
+              + f"  grew {r['grew']:.2f}  misfit {row['misfit']:.1f}  largest {row['largest']:,}"
+              f"  [{row['adenomas_lt10mm']}+{row['adenomas_ge10mm']}]")
+    out = KRAS / fid / f"M{M:g}_C{C:g}" / f"summary_n{args.colons}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(dict(fit=fid, M=M, C=C, colons=args.colons, seeds=args.seeds, rows=rows), indent=1))
+    print(f"wrote {out}")
+
+
+def _kras_incidence_job(job: tuple) -> tuple:
+    fid, M, C, colons, seed, q, k, path = job
+    rec = run_incidence(fid, M, C, colons, seed, q, k)
+    _write_atomic(Path(path), rec)
+    return job, rec["seconds"]
+
+
+def kras_incidence_cmd(args) -> None:
+    """Incidence predicted at one KRAS point (q, k_L) chosen from the genetics, against the
+    ensemble's run of the same fit at the same M and C (q 0, k_L 10), on the same seeds and
+    colons. Resumable."""
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+    fid = args.fit or json.loads(FITS.read_text())["default"]
+    cal = json.loads(GENETICS.read_text())["fits"][fid]
+    M = args.M if args.M is not None else cal["adenoma_mutation_factor"]
+    C = args.C if args.C is not None else cal["adenoma_loh_factor"]
+    dest = KRAS / fid / f"M{M:g}_C{C:g}" / f"incidence_q{args.q:g}_k{args.k:g}"
+    jobs = [(fid, M, C, args.colons, s, args.q, args.k, str(dest / f"s{s}.json")) for s in args.seeds]
+    todo = [j for j in jobs if not Path(j[7]).exists()]
+    if todo:
+        with ProcessPoolExecutor(min(args.workers, len(todo)), mp_context=multiprocessing.get_context("spawn")) as ex:
+            for j, sec in ex.map(_kras_incidence_job, todo):
+                print(f"  seed {j[4]} done in {sec / 60:.0f} min", flush=True)
+    for label, d in (("baseline q 0 k_L 10", _inc_dir(fid, M, C)), (f"q {args.q:g} k_L {args.k:g}", dest)):
+        runs = [json.loads((d / f"s{s}.json").read_text()) for s in args.seeds if (d / f"s{s}.json").exists()]
+        first = np.array([np.inf if x is None else x for r in runs for x in r["first_invasion"]])
+        if not len(first):
+            print(f"{label}: no runs in {d}")
+            continue
+        for m in SOJOURN_MEANS:
+            r = incidence_rates(first, len(first), m, np.random.default_rng(1))
+            print(f"{label:<20} sojourn {m:g} y: " + "  ".join(
+                f"{k} {v['model']:.0f} [{v['cases']}]" for k, v in r.items() if k != "cumulative_by_80")
+                  + f"  ({len(first)} people)")
+    print("SEER: " + "  ".join(f"{lo}-{hi - 1} {v[0]:.0f}" for (lo, hi), v in SEER_BANDS.items()))
+
+
 # Colorectal cancer incidence before screening: SEER 1975–1979, first invasive colon or
 # rectal cancer, per 100,000 per year (Rutter et al. 2018, arXiv:1804.02090, Table 2), here
 # colon + rectum averaged over the sexes; (low, high) from their tolerance intervals.
@@ -637,16 +832,19 @@ def incidence_rates(invasion, colons: int, sojourn_mean: float, rng) -> dict:
     return out
 
 
-def run_incidence(fit_id: str, mutation_factor: float, loh_factor: float, colons: int, seed: int) -> dict:
+def run_incidence(fit_id: str, mutation_factor: float, loh_factor: float, colons: int, seed: int,
+                  kras_first: float = 0.0, lesion_kras: float | None = None) -> dict:
     """Predicted colorectal cancer incidence: lesions grown crypt by crypt to 85, invasion
     when a crypt loses both TP53 and SMAD4 on top of APC (genotype.invasive), diagnosis after
     the preclinical sojourn; compared with SEER 1975–1979. Nothing here is fitted to it.
-    Returns the record `incidence` writes."""
+    kras_first and lesion_kras set a KRAS mechanism (see run_kras). Returns the record
+    `incidence` writes."""
     import time
     from tumorsim.niche_model import LesionPopulation
     fit = growth_fit(fit_id)
     p = fit_params(fit)
     p.adenoma_mutation_factor, p.adenoma_loh_factor = mutation_factor, loh_factor
+    p.kras_first_fraction, p.lesion_kras_factor = kras_first, lesion_kras
     rng = np.random.default_rng(seed)
     start, colon_of = draw_lesions(colons, fit["multiplier"], rng)
     t0 = time.time()
@@ -659,6 +857,7 @@ def run_incidence(fit_id: str, mutation_factor: float, loh_factor: float, colons
     return dict(first_invasion=[None if np.isinf(x) else float(x) for x in first],
                 fit=fit, adenoma_mutation_factor=p.adenoma_mutation_factor,
                 adenoma_loh_factor=p.adenoma_loh_factor, colons=colons, seed=seed,
+                kras_first=kras_first, lesion_kras=lesion_kras,
                 people_with_invasion_by_85=int(np.isfinite(first).sum()), seconds=time.time() - t0,
                 by_sojourn={str(m): incidence_rates(first, colons, m, np.random.default_rng(seed + 1))
                             for m in SOJOURN_MEANS})
@@ -812,9 +1011,7 @@ def ensemble_groups(d: dict) -> dict[str, list[str]]:
 def smad4_gap(rec: dict) -> float:
     """Pooled SMAD4 loss in adenomas minus the data's two size classes weighted by the run's
     own size mix."""
-    nl, ng = rec["adenomas_lt10mm"], rec["adenomas_ge10mm"]
-    pooled = (rec["smad4_lt10mm"] * nl + rec["smad4_ge10mm"] * ng) / (nl + ng)
-    return pooled - (DATA_GENETICS["smad4_lt10mm"] * nl + DATA_GENETICS["smad4_ge10mm"] * ng) / (nl + ng)
+    return pooled_gap(rec, "smad4")
 
 
 def tp53_pooled(rec: dict) -> float:
@@ -1565,6 +1762,24 @@ def main() -> None:
     ens.add_argument("--workers", type=int, default=11)
     ens.add_argument("--min-free-gb", type=float, default=8.0, help="hold new runs below this free memory")
     ens.add_argument("--dry-run", action="store_true")
+    kr = sub.add_parser("kras")
+    kr.add_argument("--fit", default="")
+    kr.add_argument("--q", type=float, nargs="+", default=list(KRAS_FIRST), help="KRAS-first fractions")
+    kr.add_argument("--k", type=float, nargs="+", default=list(KRAS_LESION_FACTOR), help="lesion KRAS factors")
+    kr.add_argument("--M", type=float, help="inside-adenoma mutation factor (default: tracked)")
+    kr.add_argument("--C", type=float, help="18q LOH factor (default: tracked)")
+    kr.add_argument("--colons", type=int, default=500)
+    kr.add_argument("--seeds", type=int, nargs="+", default=[7, 8])
+    kr.add_argument("--workers", type=int, default=11)
+    ki = sub.add_parser("kras-incidence")
+    ki.add_argument("--fit", default="")
+    ki.add_argument("--q", type=float, required=True, help="KRAS-first fraction")
+    ki.add_argument("--k", type=float, required=True, help="lesion KRAS factor")
+    ki.add_argument("--M", type=float, help="inside-adenoma mutation factor (default: tracked)")
+    ki.add_argument("--C", type=float, help="18q LOH factor (default: tracked)")
+    ki.add_argument("--colons", type=int, default=500)
+    ki.add_argument("--seeds", type=int, nargs="+", default=list(range(101, 107)))
+    ki.add_argument("--workers", type=int, default=6)
     esum = sub.add_parser("ensemble-summary")
     esum.add_argument("--M", type=float, nargs="+", default=list(ENSEMBLE_M))
     val = sub.add_parser("validate")
@@ -1593,7 +1808,8 @@ def main() -> None:
      "pool-initiations": pool_initiations, "genetics": genetics,
      "incidence": incidence, "incidence-summary": incidence_summary,
      "incidence-ensemble": incidence_ensemble, "validate": validate, "ensemble": ensemble,
-     "ensemble-summary": ensemble_summary}[args.cmd](args)
+     "ensemble-summary": ensemble_summary, "kras": kras_cmd,
+     "kras-incidence": kras_incidence_cmd}[args.cmd](args)
 
 
 if __name__ == "__main__":

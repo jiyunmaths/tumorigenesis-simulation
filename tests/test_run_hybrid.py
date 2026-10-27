@@ -173,3 +173,18 @@ def test_ensemble_validation_counts_admissible_settings_and_seer_matches():
     assert v["admissible"] == (2, 3)
     assert v["all_bands"] == (1, 2) and v["from_50"] == (2, 3)
     assert v["band_ok"]["20-49"] == 1 and v["band_ok"]["70-84"] == 2
+
+
+def test_pooled_gap_and_kras_rows_pool_runs_by_adenoma_counts():
+    rec = dict(adenomas_lt10mm=60, adenomas_ge10mm=40, kras_lt10mm=0.2, kras_ge10mm=0.55)
+    assert rh.pooled_gap(rec, "kras") == pytest.approx(0.0)
+    fit = dict(rh.growth_fit("E01"))
+    reads = {k: 0.1 for k in rh.TARGET_KEYS}
+    run = lambda nl, ng, kl, kg: dict(fit=fit, exploded=False, adenomas_lt10mm=nl, adenomas_ge10mm=ng,  # noqa: E731
+                                      kras_lt10mm=kl, kras_ge10mm=kg, smad4_lt10mm=0.1, smad4_ge10mm=0.4,
+                                      tp53_lt10mm=0.0, tp53_ge10mm=0.0, readouts=reads, largest=10)
+    rows = rh.kras_rows({(0.1, 3.0): [run(30, 10, 0.1, 0.5), run(10, 30, 0.3, 0.3)],
+                         (0.3, 40.0): [dict(exploded=True, exploded_at=61.0), run(1, 1, 0, 0)]})
+    assert rows[0]["kras_lt10mm"] == pytest.approx((30 * 0.1 + 10 * 0.3) / 40)
+    assert rows[0]["kras_ge10mm"] == pytest.approx((10 * 0.5 + 30 * 0.3) / 40)
+    assert rows[1] == dict(q=0.3, k=40.0, exploded=True, exploded_at=61.0)
