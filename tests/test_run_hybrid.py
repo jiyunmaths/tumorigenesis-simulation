@@ -151,3 +151,25 @@ def test_loh_search_steps_toward_the_target_and_stops_when_bracketed():
 def test_smad4_gap_weights_the_data_by_the_runs_size_mix():
     rec = dict(adenomas_lt10mm=75, adenomas_ge10mm=25, smad4_lt10mm=0.2, smad4_ge10mm=0.2)
     assert rh.smad4_gap(rec) == pytest.approx(0.2 - (0.75 * 0.12 + 0.25 * 0.47))
+
+
+def test_ensemble_validation_counts_admissible_settings_and_seer_matches():
+    def band(model, lo, hi):
+        return dict(model=model, cases=1, seer=0.0, seer_low=lo, seer_high=hi)
+
+    def by_sojourn(rates):
+        r = {f"{lo}-{hi - 1}": band(x, *rh.SEER_BANDS[(lo, hi)][1:]) for (lo, hi), x in zip(rh.SEER_BANDS, rates)}
+        return {str(m): r for m in rh.SOJOURN_MEANS}
+
+    fit = dict(factor=3, sigma=1, saturation=3000, multiplier=1, arrest=0.1)
+    drivers = dict(kras_lt10mm=0.0, kras_ge10mm=0.3, tp53_pooled=0.0)
+    summary = [dict(head="A", fits=["A", "B"], M=30.0, C=0.6, admissible=True, people=1500, **drivers,
+                    by_sojourn=by_sojourn([7, 70, 168, 344])),                # every band within SEER
+               dict(head="C", fits=["C"], M=30.0, C=0.6, admissible=True, people=1500, **drivers,
+                    by_sojourn=by_sojourn([30, 70, 168, 344])),               # only 20-49 outside
+               dict(head="D", fits=["D"], M=30.0, C=0.2, admissible=False, **drivers)]   # TP53 not rare
+    v = rh.ensemble_validation(summary, {h: fit for h in "ACD"})["by_M"][30.0]
+    assert v["settings"] == 3 and v["fits"] == 4
+    assert v["admissible"] == (2, 3)
+    assert v["all_bands"] == (1, 2) and v["from_50"] == (2, 3)
+    assert v["band_ok"]["20-49"] == 1 and v["band_ok"]["70-84"] == 2

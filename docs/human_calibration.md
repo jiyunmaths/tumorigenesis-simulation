@@ -626,8 +626,66 @@ So one setting, E01, is consistent from normal crypts to cancer incidence at 50�
 histology as reported, with two known misses: early-onset incidence (2×) and the adenoma
 genetics gaps. The claim rests on six representatives out of 65, on M from a coarse grid
 (incidence moves more between M = 10 and 100 than across the fits), and on a conventional
-pathway that should sit at or below SEER, which also counts serrated cancers. Making it
-firm needs incidence for the whole ensemble with an M range per fit.
+pathway that should sit at or below SEER, which also counts serrated cancers. The next
+section tests it on the whole ensemble with an M range.
+
+## The whole ensemble at three M
+
+`run_hybrid ensemble` repeats the procedure for all 65 fits, grouped into their 18 distinct
+growth settings (the histology parameters do not enter the crypt-level lesions), at
+M = 15, 30 and 60. For each setting and M, C is searched on a ladder until neighbouring
+rungs bracket the SMAD4 data (300 colons, seed 7). An M is ruled out if TP53 loss is then
+not rare (pooled > 0.10). Incidence is predicted for the rest from 1,500 people
+(5 × 300 colons, seeds 101–105; 3,000 where the representative runs were reused). Nothing
+is set from incidence. It took 15 h on 11 workers after a stop and restart (about a day in
+all). `ensemble-summary` pools it and `validate` adds it to [validation.md](validation.md#the-whole-growth-ensemble).
+
+| | M = 15 | M = 30 | M = 60 |
+|---|---|---|---|
+| C, median [range] | 1.3 [0.8–1.3] | 0.6 [0.3–0.8] | 0.2 [0.15–0.3] |
+| TP53 rare: settings (fits) | 18 (65) | 18 (65) | 16 (63) |
+| KRAS in ≥ 1 cm adenomas (data ≈ 0.55) | 0.12 [0.02–0.31] | 0.31 [0.20–0.57] | 0.48 [0.34–0.69] |
+| Incidence 70–84, sojourn 2 y (SEER 344, 291–403) | 115 [63–159] | 462 [308–892] | 1191 [723–3055] |
+| Within SEER at 70–84 | 0 of 18 | 8 of 18 | 0 of 16 |
+| Within SEER in every band from 50 | 0 | 4 settings (21 fits) | 0 |
+
+What it shows:
+* **Genetics fix only M·C.** C falls as 18/M at every growth setting, so the SMAD4 data
+  cannot choose M. TP53 rules out M = 60 for only two settings (E63 and E45).
+* **Incidence pins M near 30 for every growth setting.** M = 15 predicts 0.2–0.5× SEER at
+  70–84 for all 18 settings, and M = 60 2–9× for all 16 admissible ones. M moves incidence
+  about tenfold over this range, the growth settings about threefold at a fixed M. Once
+  incidence is used this way it stops being an independent test of M. It remains one of
+  growth, because every setting gets the same M grid and C rule.
+* **At M = 30 the ensemble errs high, never low.** The lowest prediction at 70–84 is 308
+  (E04, E09). Ten settings lie above SEER's tolerance, up to 892 (2.6×, E45). Four settings
+  are inside it in every band from 50: E01, E03, E09 and E13, all with saturation 3,000,
+  21 of the 65 fits. None of the eight saturation-30,000 settings is: lesions that may grow
+  to 30,000 crypts put more crypts at risk late in life. Since SEER also counts serrated
+  cancers, a conventional-pathway model should sit at or below it, which favours these
+  four and disfavours large saturation.
+* **Early onset is mostly too high.** At M = 30, 7 of 18 settings are inside SEER at
+  20–49 (E13 is the only one inside in every band). The other 11 are up to 4× too high
+  (E36, 27). That band has 3–14 cases per setting, but the excess repeats across settings.
+* **KRAS in large adenomas is not reached where incidence fits.** At M = 30 the median is
+  0.31 against 0.55. Only E45 reaches it, and E45 predicts 2.6× SEER. At M = 60 KRAS gets
+  close (0.48), but incidence is 3.5× too high. Mutation supply cannot close the KRAS gap
+  without breaking incidence, so it needs a mechanism: a growth advantage that carries
+  KRAS-mutant lesions to 1 cm, or lesions that start in KRAS-mutant crypts.
+
+Caveats: 1,500 people give 6–24 cases at 50–59 (Poisson ±20–40 %), so single † marks there
+are weak (E38 at 101 against 91.4). M is on a factor-2 grid, and a setting-specific M
+between 15 and 30 would bring the high settings down, but choosing it would be tuning to
+incidence. The criterion (TP53 ≤ 0.10, C from SMAD4 alone) is the same as for the
+representatives.
+
+Commands:
+
+```bash
+OMP_NUM_THREADS=1 setsid nohup python -m scripts.run_hybrid ensemble --workers 11 > outputs/hybrid/logs/ensemble_m.log 2>&1 < /dev/null &
+python -m scripts.run_hybrid ensemble-summary
+python -m scripts.run_hybrid validate
+```
 
 ## Proposed order
 
@@ -652,5 +710,9 @@ firm needs incidence for the whole ensemble with an M range per fit.
    70–84 spans 1.0–1.7× SEER: E01 and E17 agree, E29 and E63 are too high. Next: M between
    grid points, selection for 18q loss, KRAS-first lesions.
 7. One validation table across scales (`validate`, [validation.md](validation.md)):
-   incidence is the only level that separates the growth fits. Next: the whole ensemble,
-   with an M range per fit.
+   incidence is the only level that separates the growth fits. Across the whole ensemble
+   at M = 15, 30, 60, incidence pins M near 30 for every growth setting. At M = 30, 4
+   settings (21 of 65 fits, all with saturation 3,000) are inside SEER from 50 to 84, and
+   the rest are too high. KRAS in large adenomas stays at about 0.3 against 0.55 wherever
+   incidence fits. Next: a KRAS mechanism (growth advantage or KRAS-first lesions), then
+   early-onset incidence.

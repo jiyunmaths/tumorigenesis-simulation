@@ -1173,9 +1173,80 @@ def validate(args) -> None:
     add("Summary", "Outside tolerance (†): fitted / growth filter / predicted", "", "",
         {f: " / ".join(f"{outside[f][r][1]} of {outside[f][r][0]}" for r in ("fitted", "filter", "predicted"))
          for f in reps})
-    _write_validation(rows, reps, groups)
-    (OUT / "validation.json").write_text(json.dumps(dict(rows=rows, outside=outside), indent=1))
+    summary_path = ENS / "summary.json"
+    ens = ensemble_validation(json.loads(summary_path.read_text()), fits) if summary_path.exists() else None
+    _write_validation(rows, reps, groups, ens)
+    (OUT / "validation.json").write_text(json.dumps(dict(rows=rows, outside=outside,
+                                                         ensemble=ens and ens["by_M"]), indent=1))
     print(f"wrote {VALIDATION_DOC} and {OUT / 'validation.json'}")
+
+
+def band_outside(by_sojourn: dict, band: str) -> bool:
+    """Outside SEER's tolerance at both sojourn means, as in the main table."""
+    return all(not r["seer_low"] <= r["model"] <= r["seer_high"]
+               for r in (by_sojourn[str(m)][band] for m in SOJOURN_MEANS))
+
+
+def ensemble_validation(summary: list[dict], fits: dict) -> dict:
+    """The whole growth ensemble at each M from ensemble-summary: per M, how many growth
+    settings (and fits) keep TP53 rare and match SEER in every band, with the spread of
+    KRAS and incidence over the admissible ones; and one row per growth setting and M."""
+    bands = [f"{lo}-{hi - 1}" for lo, hi in SEER_BANDS]
+    by_M = {}
+    for M in sorted({r["M"] for r in summary}):
+        rs = [r for r in summary if r["M"] == M]
+        adm = [r for r in rs if r.get("admissible") and "by_sojourn" in r]
+        ok = [r for r in adm if not any(band_outside(r["by_sojourn"], b) for b in bands)]
+        ok50 = [r for r in adm if not any(band_outside(r["by_sojourn"], b) for b in bands[1:])]
+        by_M[M] = dict(settings=len(rs), fits=sum(len(r["fits"]) for r in rs),
+                       admissible=(len(adm), sum(len(r["fits"]) for r in adm)),
+                       all_bands=(len(ok), sum(len(r["fits"]) for r in ok)),
+                       from_50=(len(ok50), sum(len(r["fits"]) for r in ok50)),
+                       band_ok={b: sum(not band_outside(r["by_sojourn"], b) for r in adm) for b in bands},
+                       kras_ge10mm=[r["kras_ge10mm"] for r in adm],
+                       incidence={b: [r["by_sojourn"]["2.0"][b]["model"] for r in adm] for b in bands},
+                       C=[r["C"] for r in rs if r["C"] is not None])
+    rng = lambda xs, f="{:.0f}": f"{f.format(np.median(xs))} [{f.format(min(xs))}–{f.format(max(xs))}]" if xs else "—"  # noqa: E731
+    Ms = list(by_M)
+    head = "| | Data | " + " | ".join(f"M = {M:g}" for M in Ms) + " |"
+    seer = {f"{lo}-{hi - 1}": v for (lo, hi), v in SEER_BANDS.items()}
+    lines = [head, "|---" * (2 + len(Ms)) + "|",
+             "| Growth settings (fits) | |" + "".join(f" {v['settings']} ({v['fits']}) |" for v in by_M.values()),
+             "| 18q LOH factor C: median [range] | SMAD4 18q loss 0.12 / 0.47 | "
+             + " | ".join(rng(v["C"], "{:g}") for v in by_M.values()) + " |",
+             "| TP53 rare (pooled ≤ 0.10): settings (fits) | 17p loss rare in adenomas | "
+             + " | ".join(f"{v['admissible'][0]} ({v['admissible'][1]})" for v in by_M.values()) + " |",
+             "| KRAS in ≥ 1 cm adenomas: median [range] | ≈ 0.55 | "
+             + " | ".join(rng(v["kras_ge10mm"], "{:.2f}") for v in by_M.values()) + " |"]
+    for b in bands:
+        s = seer[b]
+        lines.append(f"| Incidence {b.replace('-', '–')} (sojourn 2 y): median [range]; settings within | "
+                     f"{s[0]:g} ({s[1]:g}–{s[2]:g}), SEER | "
+                     + " | ".join(f"{rng(v['incidence'][b])}; {v['band_ok'][b]} of {v['admissible'][0]}"
+                                  for v in by_M.values()) + " |")
+    lines.append("| Within SEER in all four bands: settings (fits) | | "
+                 + " | ".join(f"**{v['all_bands'][0]} ({v['all_bands'][1]})**" for v in by_M.values()) + " |")
+    lines.append("| Within SEER at 50–84 (20–49 has few cases): settings (fits) | | "
+                 + " | ".join(f"**{v['from_50'][0]} ({v['from_50'][1]})**" for v in by_M.values()) + " |")
+
+    per = ["| Growth (factor, σ, saturation, ×initiation, arrest) | Fits | M | C | KRAS < 1 / ≥ 1 cm | TP53 | "
+           + " | ".join(b.replace("-", "–") for b in bands) + " | People |",
+           "|---" * (6 + len(bands) + 1) + "|"]
+    for r in summary:
+        f = fits[r["head"]]
+        first = r["M"] == min(x["M"] for x in summary if x["head"] == r["head"])
+        growth = (f"{r['head']}: {f['factor']:g}, {f['sigma']:g}, {f['saturation']:,.0f}, ×{f['multiplier']:g}, "
+                  f"{f['arrest']:g}") if first else ""
+        n = str(len(r["fits"])) if first else ""
+        if r["C"] is None:
+            per.append(f"| {growth} | {n} | {r['M']:g} | … | | | " + " | " * len(bands) + " |")
+            continue
+        tp53 = f"{r['tp53_pooled']:.2f}" + ("" if r["admissible"] else " (not rare)")
+        inc = (" | ".join(f"{r['by_sojourn']['2.0'][b]['model']:.0f}{' †' if band_outside(r['by_sojourn'], b) else ''}"
+                          for b in bands) + f" | {r['people']:,}") if "by_sojourn" in r else " | ".join("—" for _ in bands) + " | —"
+        per.append(f"| {growth} | {n} | {r['M']:g} | {r['C']:g} | {r['kras_lt10mm']:.2f} / {r['kras_ge10mm']:.2f} "
+                   f"| {tp53} | {inc} |")
+    return dict(by_M=by_M, lines=lines, per_setting=per)
 
 
 ROLES = {"input": "taken from the literature, not fitted",
@@ -1187,7 +1258,7 @@ ROLES = {"input": "taken from the literature, not fitted",
          "reported": "no matching data, shown for completeness"}
 
 
-def _write_validation(rows: list[dict], reps: list[str], groups: dict) -> None:
+def _write_validation(rows: list[dict], reps: list[str], groups: dict, ens: dict | None = None) -> None:
     head = "| Observable | Data | Role | " + " | ".join(reps) + " |"
     lines = ["# Validation table", "",
              "Generated by `python -m scripts.run_hybrid validate`; do not edit by hand. Whether the",
@@ -1217,6 +1288,19 @@ def _write_validation(rows: list[dict], reps: list[str], groups: dict) -> None:
               " --tag sweep_<id>/M<M>_C<C>`;",
               "* incidence: `run_hybrid incidence --fit <id> --colons 500 --seed 10<k> --tag"
               " ensemble/<id>/<id>_s<k>` for k = 1–6, then `incidence-summary --tag ensemble/<id> --figure none`.", ""]
+    if ens:
+        lines += ["## The whole growth ensemble", "",
+                  "Every fit in `configs/lesion_fits.json`, grouped by growth setting (fits that differ",
+                  "only in histology share drivers and incidence), at three inside-adenoma mutation",
+                  "factors M. At each M, C is set from the SMAD4 data alone (ladder search, 300 colons,",
+                  "seed 7); an M is ruled out for a setting if TP53 loss is then not rare in adenomas;",
+                  "incidence is predicted for the rest (1,500 people; 3,000 where the representative",
+                  "runs were reused) and never used to set anything. † as above: outside SEER's",
+                  "tolerance at both sojourn means.", ""] + ens["lines"] + \
+                 ["", "**Per growth setting** (incidence per 100,000 per year, sojourn 2 y)", ""] + \
+                 ens["per_setting"] + \
+                 ["", "Source: `run_hybrid ensemble` (resumable; about a day on 11 workers), then"
+                  " `run_hybrid ensemble-summary`.", ""]
     VALIDATION_DOC.write_text("\n".join(lines))
 
 
