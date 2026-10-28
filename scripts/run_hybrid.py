@@ -716,7 +716,7 @@ def kras_cmd(args) -> None:
     import multiprocessing
     from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
     fid = args.fit or json.loads(FITS.read_text())["default"]
-    cal = json.loads(GENETICS.read_text())["fits"][fid]
+    cal = json.loads(GENETICS.read_text())["fits"].get(fid, {})
     M = args.M if args.M is not None else cal["adenoma_mutation_factor"]
     C = args.C if args.C is not None else cal["adenoma_loh_factor"]
     points = [(q, k) for q in args.q for k in args.k]
@@ -764,6 +764,12 @@ def kras_cmd(args) -> None:
               f"  [{row['adenomas_lt10mm']}+{row['adenomas_ge10mm']}]")
     out = KRAS / fid / f"M{M:g}_C{C:g}" / f"summary_n{args.colons}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
+    if out.exists() and json.loads(out.read_text())["seeds"] != args.seeds:
+        out = out.with_name(f"summary_n{args.colons}_s{'_'.join(map(str, args.seeds))}.json")
+    if out.exists():                                  # keep points scanned by earlier calls
+        prev = json.loads(out.read_text())
+        rows = [r for r in prev["rows"] if (r["q"], r["k"]) not in set(points)] + rows
+        rows.sort(key=lambda r: (r["q"], r["k"]))
     out.write_text(json.dumps(dict(fit=fid, M=M, C=C, colons=args.colons, seeds=args.seeds, rows=rows), indent=1))
     print(f"wrote {out}")
 
@@ -782,7 +788,7 @@ def kras_incidence_cmd(args) -> None:
     import multiprocessing
     from concurrent.futures import ProcessPoolExecutor
     fid = args.fit or json.loads(FITS.read_text())["default"]
-    cal = json.loads(GENETICS.read_text())["fits"][fid]
+    cal = json.loads(GENETICS.read_text())["fits"].get(fid, {})
     M = args.M if args.M is not None else cal["adenoma_mutation_factor"]
     C = args.C if args.C is not None else cal["adenoma_loh_factor"]
     dest = KRAS / fid / f"M{M:g}_C{C:g}" / f"incidence_q{args.q:g}_k{args.k:g}"
