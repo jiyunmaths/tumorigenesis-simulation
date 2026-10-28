@@ -131,9 +131,11 @@ def test_kras_first_lesions_start_kras_mutant_and_the_defaults_leave_runs_unchan
 
 
 def test_compiled_lesion_fission_rates_equal_the_numpy_rule():
-    """The compiled per-crypt rates must equal lesion_boost × the KRAS factor bit for bit,
-    so that results do not depend on which implementation ran."""
-    from tumorsim.niche_model import LesionPopulation, _lesion_fission_rates, lesion_boost
+    """The compiled per-crypt rates must equal lesion_boost × the KRAS factor (growing) and
+    arrested_kras_boost (arrested) bit for bit, so that results do not depend on which
+    implementation ran."""
+    from tumorsim.niche_model import (LesionPopulation, _lesion_fission_rates, arrested_kras_boost,
+                                      lesion_boost)
     rng = np.random.default_rng(0)
     kras_bits = bit("KRAS", 0) | bit("KRAS", 1)
     geno = rng.choice([0, APC_NULL, bit("APC", 0), bit("KRAS", 0), APC_NULL | bit("KRAS", 0)],
@@ -143,8 +145,10 @@ def test_compiled_lesion_fission_rates_equal_the_numpy_rule():
     size = np.bincount(lesion, minlength=50)
     kras = ((geno & kras_bits) != 0).mean(axis=1)
     apc = ((geno & APC_NULL) == APC_NULL).mean(axis=1)
-    expected = (0.007 * lesion_boost(factor[lesion], apc, size[lesion], arrested[lesion], 3000.0)
-                * (1 + (10.0 - 1) * kras))
+    kras_mult = 1 + (10.0 - 1) * kras
+    expected = np.where(arrested[lesion], 0.007 * arrested_kras_boost(kras_mult, size[lesion], 3000.0),
+                        0.007 * lesion_boost(factor[lesion], apc, size[lesion], arrested[lesion], 3000.0)
+                        * kras_mult)
     got = _lesion_fission_rates(geno, lesion, size, factor, arrested, 0.007, 10.0, 3000.0,
                                 kras_bits, APC_NULL)
     assert np.array_equal(got, expected)
@@ -194,6 +198,16 @@ def test_arrest_is_neutral_drift_in_every_model():
     b = lesion_boost(np.array([30.0, 30.0]), 1.0, np.array([30_000, 30_000]),
                      np.array([False, True]), 30_000.0)
     assert b[0] == pytest.approx(15.0) and b[1] == 1.0
+
+
+def test_kras_in_an_arrested_lesion_is_size_regulated():
+    """Arrest stops APC's extra fission; a KRAS-mutant crypt keeps an advantage that falls
+    with lesion size, so it expands a small arrested lesion but cannot grow a large one
+    (net rate f·(k − 1) at any size before; here zero from n = K(k − 1))."""
+    from tumorsim.niche_model import arrested_kras_boost
+    k, K = 20.0, 3000.0
+    b = arrested_kras_boost(np.array([1.0, k, k, k]), np.array([3e6, 10, K * (k - 1), 3e6]), K)
+    assert b[0] == 1.0 and b[1] > 19 and b[2] == pytest.approx(1.0) and b[3] == 1.0
 
 
 def test_fast_and_lesion_models_agree_with_arrest():

@@ -6,7 +6,7 @@ adenoma prevalence, histology and growth, adenoma genetics and colorectal cancer
 incidence, with what each number was used for. Discussion:
 [human_calibration.md](human_calibration.md#validation-across-scales).
 
-Roles: **input**, taken from the literature, not fitted; **calibrated**, set to match these data (agent model, or the inside-adenoma factors M and C); **fitted**, the growth ensemble was fitted to these data (fitgrowth); **filter**, used only to reject fits whose 95 % interval misses the band; **check**, not used to set anything; compared afterwards; **predicted**, not used to set anything; an independent test; **reported**, no matching data, shown for completeness.
+Roles: **input**, taken from the literature, not fitted; **calibrated**, set to match these data (agent model, or the inside-adenoma factors M and C); **fitted**, the growth ensemble was fitted to these data (fitgrowth); **filter**, used only to reject fits whose 95 % interval misses the band; **check**, not used to set anything; compared afterwards; **predicted**, not used to set any parameter, but used afterwards to compare M values and growth settings, so not independent of those choices; **reported**, no matching data, shown for completeness.
 † outside the tolerance in the Data column (fitted rows: ± 0.3 × target + 0.5 points,
 the fit's assumed tolerance, with histology targets at the scale the fit was accepted
 at; growth: the 95 % interval misses the band; incidence: outside SEER's tolerance at

@@ -1,4 +1,6 @@
 """Read-outs and tracked parameters of the hybrid fit (scripts/run_hybrid.py)."""
+import json
+
 import numpy as np
 import pytest
 
@@ -179,12 +181,41 @@ def test_pooled_gap_and_kras_rows_pool_runs_by_adenoma_counts():
     rec = dict(adenomas_lt10mm=60, adenomas_ge10mm=40, kras_lt10mm=0.2, kras_ge10mm=0.55)
     assert rh.pooled_gap(rec, "kras") == pytest.approx(0.0)
     fit = dict(rh.growth_fit("E01"))
-    reads = {k: 0.1 for k in rh.TARGET_KEYS}
+    counts = dict(values=[0.1] * rh.N_PREV + [0.1] * 3 + [1.0] * 3, grew=1, shrank=0, followed=10,
+                  detected=10, size_counts={k: 5 for k in rh.SIZE_CLASSES},
+                  ge10mm={str(a): 0.1 for a in rh.DATA_ADV})
     run = lambda nl, ng, kl, kg: dict(fit=fit, exploded=False, adenomas_lt10mm=nl, adenomas_ge10mm=ng,  # noqa: E731
                                       kras_lt10mm=kl, kras_ge10mm=kg, smad4_lt10mm=0.1, smad4_ge10mm=0.4,
-                                      tp53_lt10mm=0.0, tp53_ge10mm=0.0, readouts=reads, largest=10)
+                                      tp53_lt10mm=0.0, tp53_ge10mm=0.0, colons=500, counts=counts, largest=10)
     rows = rh.kras_rows({(0.1, 3.0): [run(30, 10, 0.1, 0.5), run(10, 30, 0.3, 0.3)],
                          (0.3, 40.0): [dict(exploded=True, exploded_at=61.0), run(1, 1, 0, 0)]})
     assert rows[0]["kras_lt10mm"] == pytest.approx((30 * 0.1 + 10 * 0.3) / 40)
     assert rows[0]["kras_ge10mm"] == pytest.approx((10 * 0.5 + 30 * 0.3) / 40)
     assert rows[1] == dict(q=0.3, k=40.0, exploded=True, exploded_at=61.0)
+
+
+def test_pooled_readouts_pool_counts_not_fractions():
+    """Growth from summed counts (1/14 and 3/12 grew: 4/26, not the mean 16.1 %), and
+    histology from pooled numerators and denominators, as fitgrowth pools blocks."""
+    nh = len(rh.HIST_DATA)
+    def run(grew, followed, num, den):
+        return dict(colons=500, counts=dict(values=[0.05] * rh.N_PREV + [num] * nh + [den] * nh,
+                                            grew=grew, shrank=0, followed=followed, detected=20,
+                                            size_counts={k: 1 for k in rh.SIZE_CLASSES},
+                                            ge10mm={str(a): 0.05 for a in rh.DATA_ADV}))
+    r = rh.pooled_readouts([run(1, 14, 0.1, 0.2), run(3, 12, 0.3, 1.0)])
+    assert r["grew"] == pytest.approx(4 / 26) and r["small_followed"] == 26
+    hist = [k for k in rh.TARGET_KEYS if k.startswith("hist_")]
+    assert r[hist[0]] == pytest.approx(0.4 / 1.2)              # not (0.5 + 0.3) / 2
+
+
+def test_cached_runs_are_reused_only_with_the_same_config(tmp_path):
+    fit = dict(rh.growth_fit("E01"))
+    a = rh.run_config(fit, rh.lesion_params(fit, 30, 0.6, 0.1, 3.0))
+    assert a == rh.run_config(fit, rh.lesion_params(fit, 30, 0.6, 0.1, 3.0))
+    assert a != rh.run_config(fit, rh.lesion_params(fit, 30, 0.6, 0.1, 4.0))
+    assert a != rh.run_config({**fit, "saturation": 30_000}, rh.lesion_params(fit, 30, 0.6, 0.1, 3.0))
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(dict(config=a, x=1)))
+    assert rh.cached(path, a) == dict(config=a, x=1) and rh.cached(path, "other") is None
+    assert rh.cached(tmp_path / "missing.json", a) is None

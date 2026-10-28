@@ -284,6 +284,9 @@ def _seed(s):
 # Reference size for the histology hazard: a 6 mm adenoma at 1.5 × 10⁴ crypts per cm²
 # (scripts/run_hybrid.py crypts()).
 HISTOLOGY_REF_CRYPTS = 4_241
+# Version of the lesion fission rule, recorded with cached crypt-level runs so that runs
+# from an older rule are not reused. 2: KRAS fission size-regulated in arrested lesions.
+LESION_RULE = 2
 
 
 def lesion_boost(factor, apc_fraction, size, arrested, saturation):
@@ -295,13 +298,23 @@ def lesion_boost(factor, apc_fraction, size, arrested, saturation):
     return np.where(arrested, 1.0, growing)
 
 
+def arrested_kras_boost(kras_mult, size, saturation):
+    """Fission rate relative to normal of a crypt in an arrested lesion, given its KRAS
+    multiplier 1 + (k − 1)·KRAS share. Arrest stops APC's extra fission, not KRAS's, but
+    KRAS's stays size-regulated like APC's: max(1, multiplier / (1 + n/K)). Without KRAS
+    this is neutral drift (1); a KRAS-mutant arrested lesion grows to about n = K(k − 1)
+    and stops, where an unregulated multiplier would grow it without bound."""
+    return np.maximum(1.0, kras_mult / (1 + size / saturation))
+
+
 @njit(cache=True)
 def _lesion_fission_rates(geno, lesion, size, factor, arrested, fission, kras_factor,
                           saturation, kras_bits, apc_null):
     """Fission rate per lesion crypt, as LesionPopulation._fission had it in NumPy: normal
     fission × lesion_boost (same operations in the same order, so identical values) × the
-    KRAS factor, from the APC-null and KRAS-mutant shares of the crypt's stem cells, in
-    one pass without crypt-sized temporaries."""
+    KRAS factor in a growing lesion, normal fission × arrested_kras_boost in an arrested
+    one, from the APC-null and KRAS-mutant shares of the crypt's stem cells, in one pass
+    without crypt-sized temporaries."""
     n_crypts, n = geno.shape
     rate = np.empty(n_crypts)
     for c in range(n_crypts):
@@ -313,11 +326,12 @@ def _lesion_fission_rates(geno, lesion, size, factor, arrested, fission, kras_fa
             if (geno[c, j] & apc_null) == apc_null:
                 apc += 1
         les = lesion[c]
+        kras_mult = 1 + (kras_factor - 1) * (kras / n)
         if arrested[les]:
-            boost = 1.0
+            rate[c] = fission * max(1.0, kras_mult / (1 + size[les] / saturation))
         else:
             boost = (1 + (factor[les] - 1) * (apc / n)) / (1 + size[les] / saturation)
-        rate[c] = fission * boost * (1 + (kras_factor - 1) * (kras / n))
+            rate[c] = fission * boost * kras_mult
     return rate
 
 
@@ -378,7 +392,12 @@ class NichePopulation:
             size = np.bincount(lin, weights=apc[lesion] == 1, minlength=len(self.lineage))[lin]
             boost[lesion] = lesion_boost(self.factor[lin], apc[lesion], size, self.arrested[lin],
                                          p.lesion_saturation_crypts)
-        rate = p.fission_per_year * boost * (1 + (p.kras_fission_factor - 1) * kras)
+        kras_mult = 1 + (p.kras_fission_factor - 1) * kras
+        rate = p.fission_per_year * boost * kras_mult
+        if len(lesion):                               # KRAS stays size-regulated after arrest
+            held = lesion[self.arrested[lin]]
+            rate[held] = p.fission_per_year * arrested_kras_boost(
+                kras_mult[held], size[self.arrested[lin]], p.lesion_saturation_crypts)
         divide = np.flatnonzero(self.rng.random(len(rate)) < -np.expm1(-rate * dt))
         if len(divide):
             lost = self.rng.integers(0, len(rate), len(divide))

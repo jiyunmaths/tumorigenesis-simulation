@@ -594,6 +594,9 @@ found in adenomas by size, or stage and size at diagnosis.
 
 ## Validation across scales
 
+*Computed under lesion rule 1: arrested KRAS-mutant lesions were not size-regulated
+(see [the KRAS section](#a-kras-mechanism-first-look-e01)). Not yet rerun under rule 2.*
+
 [validation.md](validation.md) puts every level in one table for the six representative
 fits: the normal-crypt inputs and checks, adenoma prevalence, histology and growth,
 adenoma genetics and the predicted cancer incidence. Every row says what the number was used
@@ -616,7 +619,7 @@ What it shows:
 * **Genetics do not discriminate either.** Every growth calibrates to M = 30 and C ≈ 0.6
   and shares the same gaps: KRAS in large adenomas 0.26–0.43 against 0.55, almost none in
   small ones against 0.2, and no 18q size gradient.
-* **Cancer incidence, the independent test, does.** E01 is inside SEER's tolerance from
+* **Cancer incidence, not used to set any parameter, does.** E01 is inside SEER's tolerance from
   50 to 84 and E17 from 60 to 84 (1.6× at 50–59); E29 is above it in every band and E63 at
   60–84. All but E63 are about 2× too high below 50. Prevalence could not separate these
   growths; incidence disfavours very high initiation (E29, ×8) and lesions that never
@@ -630,6 +633,9 @@ pathway that should sit at or below SEER, which also counts serrated cancers. Th
 section tests it on the whole ensemble with an M range.
 
 ## The whole ensemble at three M
+
+*Computed under lesion rule 1: arrested KRAS-mutant lesions were not size-regulated
+(see [the KRAS section](#a-kras-mechanism-first-look-e01)). Not yet rerun under rule 2.*
 
 `run_hybrid ensemble` repeats the procedure for all 65 fits, grouped into their 18 distinct
 growth settings (the histology parameters do not enter the crypt-level lesions), at
@@ -652,11 +658,14 @@ all). `ensemble-summary` pools it and `validate` adds it to [validation.md](vali
 What it shows:
 * **Genetics fix only M·C.** C falls as 18/M at every growth setting, so the SMAD4 data
   cannot choose M. TP53 rules out M = 60 for only two settings (E63 and E45).
-* **Incidence pins M near 30 for every growth setting.** M = 15 predicts 0.2–0.5× SEER at
-  70–84 for all 18 settings, and M = 60 2–9× for all 16 admissible ones. M moves incidence
-  about tenfold over this range, the growth settings about threefold at a fixed M. Once
-  incidence is used this way it stops being an independent test of M. It remains one of
-  growth, because every setting gets the same M grid and C rule.
+* **Incidence brackets M between 15 and 60 for every growth setting.** M = 15 predicts
+  0.2–0.5× SEER at 70–84 for all 18 settings, and M = 60 2–9× for all 16 admissible ones.
+  M moves incidence about tenfold over this range, the growth settings about threefold at
+  a fixed M. Three grid values bracket a region; they do not estimate M, and M = 30 is
+  only the grid value inside it. Used this way, SEER becomes a joint constraint on M and
+  growth, that is, model selection. It is no longer an independent test of either: the
+  settings it favours below were picked by SEER, so their agreement with SEER does not
+  validate them. Validation needs observations withheld from these choices.
 * **At M = 30 the ensemble errs high, never low.** The lowest prediction at 70–84 is 308
   (E04, E09). Ten settings lie above SEER's tolerance, up to 892 (2.6×, E45). Four settings
   are inside it in every band from 50: E01, E03, E09 and E13, all with saturation 3,000,
@@ -694,7 +703,7 @@ The ensemble leaves KRAS in large adenomas at about 0.3 where incidence fits (da
 hold a KRAS clone by 75, but 70 % hold it below the 10 % detection threshold. Small
 adenomas rarely have one. The 10× fission factor multiplies a lesion rate of about 0.7 %
 a year, and three quarters of adenomas are arrested, so KRAS clones spread slowly. Two
-parameters of the crypt-level lesions (`NicheModelParams`) test two mechanisms:
+parameters of the crypt-level lesions (`NicheModelParams`) test two candidate mechanisms:
 
 * `lesion_kras_factor` k_L: how much faster a KRAS-mutant lesion crypt divides
   (default: Nicholson's normal-mucosa 10, carried into adenomas by assumption). k_L above
@@ -702,124 +711,129 @@ parameters of the crypt-level lesions (`NicheModelParams`) test two mechanisms:
 * `kras_first_fraction` q: the share of lesions that start in a KRAS-mutant crypt (APC loss
   inside a KRAS patch). q > 0 is **KRAS-first**.
 
+**Lesion rule 2 (the arrest fix).** In a growing lesion KRAS multiplies the APC boost,
+which is size-regulated: (1 + (a − 1)·APC share)(1 + (k − 1)·KRAS share) / (1 + n/K).
+Arrest stops APC's extra fission. In rule 1 an arrested lesion's crypts divided at
+1 × (1 + (k − 1)·KRAS share) with no size term. So any KRAS-mutant crypt in an arrested
+lesion outgrew crypt loss at any size: a 3-million-crypt lesion with k = 20 went from
+net −0.007 to +0.13 a year on arrest. Arrest, not the multiplication, was what let
+lesions run away. Rule 2 keeps KRAS's extra fission size-regulated after arrest,
+max(1, (1 + (k − 1)·KRAS share) / (1 + n/K)), so arrested lesions without KRAS still
+drift neutrally and KRAS-mutant ones stop near n = K(k − 1) (`arrested_kras_boost`;
+`LESION_RULE` = 2). The fitted fast model has no KRAS, so the growth fits are
+unchanged. **Every crypt-level result with KRAS at its default before this section was
+computed under rule 1**: the C calibrations, the representative and ensemble incidence,
+and the KRAS scans of E03, E09 and E13 below. They have not been rerun yet.
+
 `run_hybrid kras` scans q × k_L. Each point runs 2 × 500 colons, with genetics pooled at
 55, 65 and 75. It also gives the read-outs the growth fit was fitted to (prevalence,
-advanced histology, growth), from the crypt-level lesions and scored as in `fitgrowth`.
-Runs whose lesions pass 40 million crypts stop and are marked exploded. Pooled KRAS
-(weighted by each run's size mix) is the calibration target. The < 1 / ≥ 1 cm split and
-the growth misfit are the tests. Incidence is not used.
+advanced histology, growth), from the crypt-level lesions. Numerators, denominators and
+counts are pooled over runs before fractions are taken, as `fitgrowth` pools blocks.
+Runs whose lesions pass 40 million crypts, or whose step cannot be held in memory, stop
+and are marked exploded. Pooled KRAS (weighted by each run's size mix) is the
+calibration target. The < 1 / ≥ 1 cm split and the growth misfit are the tests.
+Incidence is not used. Cached runs are reused only with the same fit, parameters, lesion
+rule and colons.
 
-| q | k_L | KRAS < 1 / ≥ 1 cm | pooled gap | growth misfit | advanced at 75 (data 9.5 %) |
-|---|---|---|---|---|---|
-| 0 | 1 / 2 / 3 | 0.00 / 0.00 – 0.01 / 0.02 | −0.28 | 1.1–2.2 | 9.6–10.5 % |
-| 0 | 10 (current) | 0.01 / 0.25 | −0.22 | 2.1 | 11.4 % |
-| 0 | 20, 40 | exploded by 65 and 51 | | | |
-| 0.3 | 1 | 0.29 / 0.34 | +0.01 | 1.4 | 10.7 % |
-| 0.2 | 1.5 | 0.32 / 0.35 | +0.04 | 1.7 | 12.1 % |
-| 0.1 | 2 | 0.24 / 0.35 | −0.03 | 4.7 | 13.2 % |
-| 0.05 | 3 | 0.20 / 0.38 | −0.06 | 8.1 | 14.3 % |
-| 0.1–0.3 | 2–3 | 0.38–0.69 / 0.49–0.81 | +0.12 to +0.42 | 8.6–120 | 16–31 % |
-| > 0 | ≥ 10 | exploded (by 43–68) | | | |
+E01 under rule 2:
 
-(q 0.05–0.3 at k_L 1.5–3 are all scanned; the table shows the points nearest a zero
-pooled gap. At k_L = 1 KRAS has no effect on growth, so all q give the same read-outs.
-Identical models score 1.4 and 2.2 on different seeds, so misfit differences below
-about 1 are noise. E01's own misfit is about 1.1.)
+| q | k_L | KRAS < 1 / ≥ 1 cm | pooled gap | growth misfit | advanced at 75 (data 9.5 %) | largest lesion by 75 (crypts) |
+|---|---|---|---|---|---|---|
+| 0 | 1 / 2 / 3 | 0.00 / 0.00 – 0.00 / 0.01 | −0.29 | 1.0–2.2 | 9.6–11.9 % | 0.2 million |
+| 0 | 10 (default) | 0.01 / 0.15 | −0.25 | 2.3 | 11.5 % | 1.0 million |
+| 0 | 20 | 0.00 / 0.48 | −0.16 | 3.3 | 11.4 % | 6.9 million |
+| 0 | 40 | exploded at 75 | | | | |
+| 0.3 | 1 | 0.29 / 0.34 | +0.01 | 1.4 | 10.7 % | 0.15 million |
+| 0.1 | 2 | 0.20 / 0.27 | −0.07 | 5.2 | 14.2 % | 0.5 million |
+| 0.05 | 3 | 0.20 / 0.38 | −0.04 | 6.5 | 15.3 % | 0.8 million |
+| 0.05–0.3 | 2–10 (other points) | 0.39–0.71 / 0.48–0.88 | +0.13 to +0.44 | 6.9–396 | 16–42 % | |
+| > 0 | 10–40 | exploded (at 59–75) except q 0.05 and 0.1 at k_L 10 | | | | |
 
-What it shows:
-* **The growth advantage alone fails.** Up to k_L = 3, KRAS stays below 0.02 in both size
-  classes. At 10, KRAS reaches 0.25 in large adenomas and none in small ones. Above 10,
-  lesions run away, because the KRAS factor multiplies the APC boost and nothing caps it.
-  The current default already grows one lesion to 2 million crypts by 75.
+(At k_L = 1 KRAS has no effect on growth, so all q give the same read-outs, the same as
+under rule 1. Identical models score 1.4 and 2.2 on different seeds, so misfit
+differences below about 1 are noise. E01's own misfit is about 1.1.)
+
+What it shows, within this model family and with growth held fixed:
+* **The growth advantage alone gives no KRAS in small adenomas.** Under rule 2 it no
+  longer runs away at k_L 20. There it brings KRAS in ≥ 1 cm adenomas to 0.48 (data 0.55),
+  with the prevalence fit still acceptable (misfit 3.3). But KRAS in < 1 cm adenomas stays
+  at 0.00 against 0.20, and the largest lesion holds 6.9 million crypts, most of a colon.
+  The fit has no target on the largest lesions, so their size is a warning, not a
+  measured misfit. Rule 1 rejected this mechanism through the arrest artefact. Rule 2
+  rejects it only through the small adenomas.
 * **KRAS-first lesions fit the pooled KRAS share without touching growth.** With no
   advantage inside lesions (k_L = 1), q ≈ 0.3 fits pooled KRAS, and SMAD4, TP53 and the
   growth read-outs stay unchanged. But KRAS is flat by size (0.29 / 0.34).
-* **A size gradient costs the growth fit.** Along the zero-gap curve, the ratio of KRAS in
-  ≥ 1 cm to < 1 cm adenomas rises from 1.2 (k_L 1) to 1.9 (k_L 3), against 2.75 in the
-  data. Meanwhile the misfit rises from 1.4 to 8, because faster KRAS-first lesions add
-  advanced adenomas (14 % at 75 against 9.5 %). With growth held fixed, no point gives
-  both. A gradient needs KRAS-first lesions that grow faster, with the rest of the growth
-  refitted around them.
+* **A size gradient costs the growth fit here.** Along the zero-gap curve, the ratio of
+  KRAS in ≥ 1 cm to < 1 cm adenomas rises from 1.2 (k_L 1) to 1.9 (k_L 3), against 2.75 in
+  the data. Meanwhile the misfit rises from 1.4 to 6.5, because faster KRAS-first lesions
+  add advanced adenomas (15 % at 75). These are candidate explanations, not established
+  ones. A mixture of the two mechanisms (q > 0 with k_L near 20) was not tested below the
+  explosion cap, and growth was not refitted with either.
 
-Incidence was predicted afterwards at the calibrated point (q = 0.3, k_L = 1), on the same
-fit, M, C, seeds and people as the ensemble run (6 × 500 colons, seeds 101–106). KRAS
-does not enter invasion, so at k_L = 1 this is the effect of removing KRAS's advantage
-inside lesions:
+Incidence at the calibrated KRAS-first point (q = 0.3, k_L = 1) against E01 without the
+mechanism (q = 0, k_L = 10), both run under rule 2 on the same seeds and people
+(6 × 500 colons, seeds 101–106). KRAS does not enter invasion, so this is the effect of
+removing KRAS's advantage inside lesions:
 
 | per 100,000 per year, sojourn 2 y (3 y) | 20–49 | 50–59 | 60–69 | 70–84 |
 |---|---|---|---|---|
 | SEER 1975–79 | 6.8 (3.4–10.1) | 70 (48–91) | 168 (129–207) | 344 (291–403) |
-| E01, q 0, k_L 10 (ensemble) | 16 (14) | 101 (81) | 188 (194) | 386 (373) |
-| E01, q 0.3, k_L 1 | 18 (14) | 64 (74) | 177 (156) | 297 (298) |
+| E01, q 0, k_L 10, rule 1 (ensemble) | 16 (14) | 101 (81) | 188 (194) | 386 (373) |
+| E01, q 0, k_L 10, rule 2 | 16 (12) | 94 (94) | 150 (146) | 361 (337) |
+| E01, q 0.3, k_L 1 (same under both rules) | 18 (14) | 64 (74) | 177 (156) | 297 (298) |
 
-Incidence falls by about a quarter at 70–84 (164 to 127 cases, about 2 Poisson
-SE) and stays inside SEER's tolerance at every band from 50. Early onset stays about
-2.5× too high, so the giant KRAS lesions do not cause it. The calibrated KRAS-first point
-therefore costs nothing against incidence, but it does not explain the size gradient.
-q = 0.3 also needs independent support: KRAS-mutant crypts are rare in normal mucosa, so
-lesions would have to arise in KRAS patches far more readily than elsewhere.
+Rule 2 moves E01's default incidence by −25 % to +16 % across bands and sojourns (154
+against 164 cases at 70–84, within Poisson noise). At 50–59 it is now just above SEER's upper bound at both sojourns (94
+against 91.4, 28 cases). Removing KRAS's advantage inside lesions lowers incidence at
+70–84 by a further sixth (154 to 127 cases, about 1.6 SE). It stays inside SEER from 50
+and leaves early onset about 2.5× too high. q = 0.3 also needs independent support:
+KRAS-mutant crypts are rare in normal mucosa, so lesions would have to arise in KRAS
+patches far more readily than elsewhere.
 
-### The other settings inside SEER: E03, E09, E13
+### E03, E09, E13 (lesion rule 1, not yet rerun)
 
-The same scan, with growth held fixed, at each setting's ensemble M = 30 and C (0.6, 0.45,
-0.6): q = 0 with k_L 1–10, then q 0.05–0.3 with k_L 1–3. k_L ≥ 10 with q > 0 was left
-out, since every such point exploded in E01. E09 was extended to k_L 4–5 at q
-0.05–0.15. Each setting's own misfit in the crypt-level lesions (q = 0, k_L 1–10) is 2–3
-(E03), 6–7 (E09) and 4–5 (E13). Runs of the same model on different seeds differ by 1–3.
+The same scan under rule 1, with growth held fixed, at each setting's ensemble M = 30 and
+C (0.6, 0.45, 0.6): q = 0 with k_L 1–10, then q 0.05–0.3 with k_L 1–3, and for E09 k_L
+4–5 at q 0.05–0.15. Read-outs were then averaged as fractions over the two runs, not
+pooled from counts (the difference shown for E01 growth was 16.1 % against 15.4 %).
+Each setting's own misfit is 2–3 (E03), 6–7 (E09) and 4–5 (E13), and seeds differ by
+1–3. At k_L ≤ 3 the arrest artefact matters little, because arrested KRAS lesions grow
+at most k_L − 1 times the normal rate. At k_L 10 it does: the E01 rule-1 numbers are
+shown for comparison.
 
-| | E01 | E03 | E09 | E13 |
+| rule 1 | E01 | E03 | E09 | E13 |
 |---|---|---|---|---|
 | growth advantage only (k_L 10): KRAS < 1 / ≥ 1 cm | 0.01 / 0.25 | 0.01 / 0.26 | 0.01 / 0.22 | 0.01 / 0.21 |
 | KRAS-first, k_L 1, q 0.3 | 0.29 / 0.34 | 0.34 / 0.26 | 0.33 / 0.26 | 0.28 / 0.28 |
 | steepest split with pooled gap within ±0.07 and misfit near the setting's own | 0.32 / 0.35 (q 0.2, k_L 1.5; 1.7) | 0.27 / 0.31 (q 0.1, k_L 2; 3.2) | **0.21 / 0.42** (q 0.05, k_L 4; 2.2) | 0.32 / 0.31 (q 0.2, k_L 1.5; 2.8) |
 | a steeper split costs | misfit 5–8 | misfit 5–16 | misfit 8–18 | misfit 6–25 |
 
-* **The growth advantage alone fails in every setting.** It gives KRAS in about a fifth of
-  large adenomas and none in small ones.
-* **KRAS-first lesions with no advantage fit pooled KRAS at q ≈ 0.3 in every setting**,
-  with the KRAS share flat by size (ratio 0.8–1.2).
-* **Only E09 takes a size gradient within its growth fit.** At q = 0.05, k_L = 4 small
-  adenomas match (0.21) and large ones reach 0.42 against 0.55, with misfit 2.2, below
-  its own. Advanced prevalence at 75 rises to 13.4 % against 9.5 %. The misfit tolerates
-  this because E09 alone predicts too few adenomas of any size (6 % and 12 % at 45 and 55,
-  data 12 % and 18 %), and the fast KRAS-first lesions fill that gap. E09's lesions are
-  also the smallest (at k_L ≤ 3 the largest by 75 holds 0.1–0.3 million crypts, against
-  0.15–2 million elsewhere).
-  SMAD4 drifts to −0.07 to −0.10, so C would rise a step if re-searched. TP53 stays rare
-  (≤ 0.04).
+* KRAS-first lesions with no advantage fit pooled KRAS at q ≈ 0.3 in every setting, flat
+  by size (ratio 0.8–1.2).
+* Only E09 took a size gradient within its growth fit: at q = 0.05, k_L = 4, 0.21 / 0.42
+  against 0.20 / 0.55, misfit 2.2. Its advanced prevalence at 75 rises to 13.4 % against
+  9.5 %. The misfit tolerates this because E09 alone predicts too few adenomas of any size
+  (6 % and 12 % at 45 and 55, data 12 % and 18 %). SMAD4 drifts to −0.07 to −0.10, so C
+  would need re-searching. ≥ 1 cm KRAS is still 0.13 short.
+* Incidence at that point (rule 1, 6 × 500 colons) rose by about a third against the
+  ensemble run of E09: 411 (2 y) and 386 (3 y) at 70–84 against 308 (293), SEER 344
+  (291–403). That puts it at SEER's upper edge before C is re-searched.
 
-Incidence predicted at E09 q = 0.05, k_L = 4 (6 × 500 colons, seeds 101–106), against the
-ensemble run of E09 (5 × 300 colons, seeds 101–105):
-
-| per 100,000 per year, sojourn 2 y (3 y) | 20–49 | 50–59 | 60–69 | 70–84 |
-|---|---|---|---|---|
-| SEER 1975–79 | 6.8 (3.4–10.1) | 70 (48–91) | 168 (129–207) | 344 (291–403) |
-| E09, q 0, k_L 10 (ensemble) | 11 (11) | 74 (67) | 156 (142) | 308 (293) |
-| E09, q 0.05, k_L 4 | 11 (10) | 97 (87) | 211 (204) | 411 (386) |
-
-The faster KRAS-first lesions put more crypts at risk, and incidence rises by about a third
-(66 to 174 cases at 70–84 on twice the people, about 2 SE). With the 3-year sojourn it
-stays inside SEER's tolerance in every band, with the 2-year sojourn it is above it from
-50. A higher C to restore SMAD4 would push it further up. So the one point that comes near
-the KRAS size split predicts incidence at SEER's upper edge. Since SEER also counts serrated
-cancers, a conventional-pathway model there is somewhat too high.
-
-What the four settings show together: matching KRAS by size needs a subpopulation of
-lesions that start KRAS-mutant and grow about 2–4× faster. With growth held fixed, this
-only fits where the setting has room for extra adenomas (E09), and there it raises
-incidence to SEER's edge. The proper test is a joint refit: growth parameters, q and k_L
-fitted together to prevalence, histology and KRAS by size, with a cap on the lesion KRAS
-boost so k_L cannot run away. Incidence is then predicted again.
+What the scans support so far: within this model family, and with growth held fixed,
+KRAS-first lesions that grow somewhat faster are one candidate for KRAS by size. A
+growth advantage alone is another for large adenomas only, at implausible lesion sizes.
+Neither reproduces 0.20 / 0.55 with the prevalence fit and SMAD4 intact. Next: rerun the
+other settings under rule 2, test mixtures, and refit growth jointly with q and k_L,
+with uncertainty, against prevalence, histology and KRAS by size, keeping some
+observations out for validation.
 
 Commands:
 
 ```bash
-OMP_NUM_THREADS=1 setsid nohup python -m scripts.run_hybrid kras --fit E01 --q 0 0.05 0.1 0.2 0.3 --k 1 1.5 2 3 10 20 40 > outputs/hybrid/logs/kras_E01.log 2>&1 < /dev/null &
-python -m scripts.run_hybrid kras --fit E09 --M 30 --C 0.45 --q 0 --k 1 1.5 2 3 10
-python -m scripts.run_hybrid kras --fit E09 --M 30 --C 0.45 --q 0.05 0.1 0.2 0.3 --k 1 1.5 2 3
-python -m scripts.run_hybrid kras --fit E09 --M 30 --C 0.45 --q 0.05 0.1 0.15 --k 4 5
+OMP_NUM_THREADS=1 setsid nohup python -m scripts.run_hybrid kras --fit E01 --q 0 0.05 0.1 0.2 0.3 --k 1 2 3 10 20 40 > outputs/hybrid/logs/kras_E01.log 2>&1 < /dev/null &
 python -m scripts.run_hybrid kras-incidence --fit E01 --q 0.3 --k 1
-python -m scripts.run_hybrid kras-incidence --fit E09 --M 30 --C 0.45 --q 0.05 --k 4
+python -m scripts.run_hybrid kras --fit E09 --M 30 --C 0.45 --q 0 0.05 0.1 0.2 0.3 --k 1 1.5 2 3 10
 ```
 
 ## Proposed order
@@ -846,15 +860,18 @@ python -m scripts.run_hybrid kras-incidence --fit E09 --M 30 --C 0.45 --q 0.05 -
    grid points, selection for 18q loss, KRAS-first lesions.
 7. One validation table across scales (`validate`, [validation.md](validation.md)):
    incidence is the only level that separates the growth fits. Across the whole ensemble
-   at M = 15, 30, 60, incidence pins M near 30 for every growth setting. At M = 30, 4
+   at M = 15, 30, 60, incidence brackets M between 15 and 60 for every growth setting
+   (model selection, not validation). At M = 30, 4
    settings (21 of 65 fits, all with saturation 3,000) are inside SEER from 50 to 84, and
    the rest are too high. KRAS in large adenomas stays at about 0.3 against 0.55 wherever
    incidence fits.
-8. KRAS mechanism (E01): a growth advantage alone gives no KRAS in small adenomas and
-   runs away above k_L 10. KRAS-first lesions (q ≈ 0.3, no advantage inside lesions) fit
-   pooled KRAS with growth unchanged, and incidence then lies inside SEER from 50 to 84.
-   But KRAS is flat by size. The size gradient needs faster KRAS-first lesions, and that
-   inflates prevalence unless growth is refitted with them. Of E03, E09 and E13 only E09
-   takes it with growth held fixed (q 0.05, k_L 4: KRAS 0.21 / 0.42), and its incidence
-   then rises a third to SEER's upper edge. Next: a joint refit of growth with q and k_L,
-   then early-onset incidence.
+8. KRAS mechanism (E01; lesion rule 2 after a review found arrested KRAS lesions escaped
+   size regulation): with growth held fixed, a growth advantage alone reaches 0.48 in
+   ≥ 1 cm adenomas at k_L 20 but none in small ones, with lesions of millions of crypts.
+   KRAS-first lesions (q ≈ 0.3, no advantage inside lesions) fit pooled KRAS with growth
+   unchanged but flat by size. A size gradient from faster KRAS-first lesions costs the
+   prevalence fit. These are candidate explanations within the model family. Under rule 1,
+   E09 came closest (q 0.05, k_L 4: 0.21 / 0.42), with incidence at SEER's upper edge.
+   Next: rerun the ensemble and the other settings under rule 2, then a joint refit of
+   growth with q and k_L, with uncertainty and held-out validation data, then early-onset
+   incidence.

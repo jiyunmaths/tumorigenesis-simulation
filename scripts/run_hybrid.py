@@ -636,26 +636,28 @@ def run_kras(fit_id: str, mutation_factor: float, loh_factor: float, colons: int
     """Drivers by size in the crypt-level lesions with q KRAS-first lesions and lesion KRAS
     factor k_L, as in run_genetics (pooled at 55, 65, 75), and, since both change growth,
     the read-outs the growth fit was fitted to (prevalence, advanced histology by largest
-    adenoma, size mix, 6–9 mm growth), scored exactly as fitgrowth scores the fast model.
-    Stops early, marked exploded, once the lesions hold KRAS_MAX_CRYPTS crypts. colons must
-    be a multiple of BLOCKS_PER_REP."""
+    adenoma, size mix, 6–9 mm growth). Saves their numerators, denominators and counts, so
+    runs pool as fitgrowth pools blocks (pooled_readouts). Stops early, marked exploded,
+    once the lesions hold KRAS_MAX_CRYPTS crypts. colons must be a multiple of
+    BLOCKS_PER_REP."""
     import time
     from tumorsim.niche_model import LesionPopulation
     fit = growth_fit(fit_id)
-    p = fit_params(fit)
-    p.adenoma_mutation_factor, p.adenoma_loh_factor = mutation_factor, loh_factor
-    p.kras_first_fraction, p.lesion_kras_factor = kras_first, lesion_kras
+    p = lesion_params(fit, mutation_factor, loh_factor, kras_first, lesion_kras)
     rng = np.random.default_rng(seed)
     start, colon_of = draw_lesions(colons, fit["multiplier"], rng)
     les = LesionPopulation(start, p, seed=seed)
     ages = sorted(set(DATA_ADV) | set(DATA_ANY) | set(HIST_AGE_WEIGHTS) | {SCREEN_AGE, SCREEN_AGE + FOLLOW_UP_Y})
     base = dict(fit=fit, seed=seed, colons=colons, kras_first=kras_first, lesion_kras=lesion_kras,
-                mutation_factor=mutation_factor, loh_factor=loh_factor,
+                mutation_factor=mutation_factor, loh_factor=loh_factor, config=run_config(fit, p),
                 kras_first_lesions=int(les.kras_first.sum()), lesions=len(start))
     t0, S, E, pooled = time.time(), {}, {}, []
     for age in ages:
         while les.t < age - 1e-9:                     # whole years, so the step grid is unchanged
-            les.run(min(np.floor(les.t + 1e-9) + 1, age))
+            try:
+                les.run(min(np.floor(les.t + 1e-9) + 1, age))
+            except (MemoryError, ValueError):         # one step's fissions outgrew memory
+                return dict(base, exploded=True, exploded_at=les.t, seconds=time.time() - t0)
             if len(les.geno) > KRAS_MAX_CRYPTS:
                 return dict(base, exploded=True, exploded_at=les.t, seconds=time.time() - t0)
         S[age], E[age] = les.sizes(), les.exposure.copy()
@@ -668,10 +670,62 @@ def run_kras(fit_id: str, mutation_factor: float, loh_factor: float, colons: int
         hit = pool[g] >= DETECT
         res[f"{g}_lt10mm"], res[f"{g}_ge10mm"] = float(hit[~big].mean()), float(hit[big].mean())
     res.update(adenomas_lt10mm=int((~big).sum()), adenomas_ge10mm=int(big.sum()))
-    reads = dict(zip(TARGET_KEYS, readout(block_values(S, E, colon_of, colons, [fit["hist_rate"]]).mean(0))[0].tolist()))
-    reads.update(size_and_growth(S, colon_of, colons))
-    return dict(base, exploded=False, **res, readouts=reads, largest=int(S[75].max()),
-                seconds=time.time() - t0)
+    values = block_values(S, E, colon_of, colons, [fit["hist_rate"]]).mean(0)[0]
+    n = S[SCREEN_AGE]
+    grew, shrank, followed = growth_counts(S)
+    counts = dict(values=values.tolist(), grew=grew, shrank=shrank, followed=followed,
+                  detected=int((n >= ADENOMA).sum()),
+                  size_counts={k: int(((n >= lo) & (n < hi)).sum()) for k, (lo, hi) in SIZE_CLASSES.items()},
+                  ge10mm={str(a): float(np.bincount(colon_of[S[a] >= ADVANCED], minlength=colons).astype(bool).mean())
+                          for a in DATA_ADV})
+    return dict(base, exploded=False, **res, counts=counts, readouts=pooled_readouts([dict(colons=colons, counts=counts)]),
+                largest=int(S[75].max()), seconds=time.time() - t0)
+
+
+def lesion_params(fit: dict, mutation_factor: float, loh_factor: float, kras_first: float = 0.0,
+                  lesion_kras: float | None = None) -> NicheModelParams:
+    """A fit's parameters for the crypt-level lesions, with the inside-adenoma factors and
+    a KRAS mechanism."""
+    p = fit_params(fit)
+    p.adenoma_mutation_factor, p.adenoma_loh_factor = mutation_factor, loh_factor
+    p.kras_first_fraction, p.lesion_kras_factor = kras_first, lesion_kras
+    return p
+
+
+def run_config(fit: dict, p: NicheModelParams) -> str:
+    """Fingerprint of everything a crypt-level run depends on besides seed and colons: the
+    fit, every model parameter and the lesion rule's version. A cached run is reused only
+    when it matches."""
+    import dataclasses
+    import hashlib
+    from tumorsim.niche_model import LESION_RULE
+    blob = json.dumps(dict(rule=LESION_RULE, fit=fit, params=dataclasses.asdict(p)), sort_keys=True, default=str)
+    return hashlib.sha1(blob.encode()).hexdigest()[:16]
+
+
+def cached(path: Path, config: str) -> dict | None:
+    """A saved run at path if it was made with this config, else None (to be rerun)."""
+    if not path.exists():
+        return None
+    rec = json.loads(path.read_text())
+    return rec if rec.get("config") == config else None
+
+
+def pooled_readouts(runs: list[dict]) -> dict:
+    """The fitted read-outs of several runs, pooled as fitgrowth pools blocks: prevalences
+    and the histology numerators and denominators averaged over colons before the ratio is
+    taken, growth and the size mix from summed counts."""
+    w = np.array([r["colons"] for r in runs], float)
+    values = (w[:, None] * np.array([r["counts"]["values"] for r in runs])).sum(0) / w.sum()
+    out = dict(zip(TARGET_KEYS, readout(values).tolist()))
+    c = {k: sum(r["counts"][k] for r in runs) for k in ("grew", "shrank", "followed", "detected")}
+    for a in DATA_ADV:
+        out[f"ge10mm_{a}"] = float(sum(wi * r["counts"]["ge10mm"][str(a)] for wi, r in zip(w, runs)) / w.sum())
+    for k in SIZE_CLASSES:
+        out[f"size_{k}"] = sum(r["counts"]["size_counts"][k] for r in runs) / max(c["detected"], 1)
+    out["grew"], out["shrank"] = c["grew"] / max(c["followed"], 1), c["shrank"] / max(c["followed"], 1)
+    out["small_followed"] = c["followed"]
+    return out
 
 
 def _kras_job(job: tuple) -> tuple:
@@ -698,7 +752,7 @@ def kras_rows(recs_by_point: dict) -> list[dict]:
         row = dict(q=q, k=k, exploded=False, adenomas_lt10mm=nl, adenomas_ge10mm=ng,
                    **{f"{g}_{c}": sum(r[f"{g}_{c}"] * r[f"adenomas_{c}"] for r in rs) / max(n, 1)
                       for g in ("kras", "smad4", "tp53") for c, n in (("lt10mm", nl), ("ge10mm", ng))},
-                   readouts={key: float(np.mean([r["readouts"][key] for r in rs])) for key in rs[0]["readouts"]},
+                   readouts=pooled_readouts(rs),
                    largest=max(r["largest"] for r in rs))
         fit = rs[0]["fit"]
         scale = 1.0 if "1.0" in fit["hist_scales"] else min(float(x) for x in fit["hist_scales"])
@@ -711,7 +765,8 @@ def kras_rows(recs_by_point: dict) -> list[dict]:
 def kras_cmd(args) -> None:
     """Scan KRAS-first fraction q × lesion KRAS factor k_L for one fit at its tracked M and
     C (or --M, --C): drivers by size and the fitted read-outs per point, pooled over seeds,
-    with the misfit at the fit's histology scale. Resumable: finished runs are read back.
+    with the misfit at the fit's histology scale. Resumable: finished runs are read back
+    if they were made with the same fit, parameters and lesion rule (else rerun).
     A point at least as heavy in q and k_L as one that exploded is skipped as exploded."""
     import multiprocessing
     from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
@@ -722,7 +777,9 @@ def kras_cmd(args) -> None:
     points = [(q, k) for q in args.q for k in args.k]
     jobs = [(fid, M, C, args.colons, seed, q, k, str(kras_path(fid, M, C, q, k, seed, args.colons)))
             for q, k in points for seed in args.seeds]
-    recs = {j: json.loads(Path(j[7]).read_text()) for j in jobs if Path(j[7]).exists()}
+    fit = growth_fit(fid)
+    config = {(q, k): run_config(fit, lesion_params(fit, M, C, q, k)) for q, k in points}
+    recs = {j: r for j in jobs if (r := cached(Path(j[7]), config[j[5], j[6]])) is not None}
     todo = sorted((j for j in jobs if j not in recs), key=lambda j: (j[5] * j[6], j[6]))  # light first
     exploded = {(j[5], j[6]) for j, r in recs.items() if r["exploded"]}
     if todo:
@@ -781,33 +838,39 @@ def _kras_incidence_job(job: tuple) -> tuple:
     return job, rec["seconds"]
 
 
+def kras_incidence_path(fid: str, M: float, C: float, q: float, k: float | None, seed: int, colons: int) -> Path:
+    return KRAS / fid / f"M{M:g}_C{C:g}" / "incidence" / f"q{q:g}_k{'default' if k is None else f'{k:g}'}" / f"n{colons}_s{seed}.json"
+
+
 def kras_incidence_cmd(args) -> None:
     """Incidence predicted at one KRAS point (q, k_L) chosen from the genetics, against the
-    ensemble's run of the same fit at the same M and C (q 0, k_L 10), on the same seeds and
-    colons. Resumable."""
+    same fit at the same M and C without the mechanism (q 0, the default k_L), both run
+    here on the same seeds and colons under the current lesion rule. Resumable: a saved
+    run is reused only with the same colons, fit, parameters and lesion rule."""
     import multiprocessing
     from concurrent.futures import ProcessPoolExecutor
     fid = args.fit or json.loads(FITS.read_text())["default"]
     cal = json.loads(GENETICS.read_text())["fits"].get(fid, {})
     M = args.M if args.M is not None else cal["adenoma_mutation_factor"]
     C = args.C if args.C is not None else cal["adenoma_loh_factor"]
-    dest = KRAS / fid / f"M{M:g}_C{C:g}" / f"incidence_q{args.q:g}_k{args.k:g}"
-    jobs = [(fid, M, C, args.colons, s, args.q, args.k, str(dest / f"s{s}.json")) for s in args.seeds]
-    todo = [j for j in jobs if not Path(j[7]).exists()]
+    fit = growth_fit(fid)
+    points = [(0.0, None), (args.q, args.k)]
+    jobs = [(fid, M, C, args.colons, s, q, k, str(kras_incidence_path(fid, M, C, q, k, s, args.colons)))
+            for q, k in points for s in args.seeds]
+    config = {(q, k): run_config(fit, lesion_params(fit, M, C, q, k)) for q, k in points}
+    todo = [j for j in jobs if cached(Path(j[7]), config[j[5], j[6]]) is None]
     if todo:
         with ProcessPoolExecutor(min(args.workers, len(todo)), mp_context=multiprocessing.get_context("spawn")) as ex:
             for j, sec in ex.map(_kras_incidence_job, todo):
-                print(f"  seed {j[4]} done in {sec / 60:.0f} min", flush=True)
-    for label, d in (("baseline q 0 k_L 10", _inc_dir(fid, M, C)), (f"q {args.q:g} k_L {args.k:g}", dest)):
-        runs = [json.loads((d / f"s{s}.json").read_text()) for s in args.seeds if (d / f"s{s}.json").exists()]
+                print(f"  q {j[5]:g} k_L {j[6]} seed {j[4]} done in {sec / 60:.0f} min", flush=True)
+    for q, k in points:
+        runs = [json.loads(Path(j[7]).read_text()) for j in jobs if (j[5], j[6]) == (q, k)]
         first = np.array([np.inf if x is None else x for r in runs for x in r["first_invasion"]])
-        if not len(first):
-            print(f"{label}: no runs in {d}")
-            continue
+        label = f"q {q:g} k_L {'default' if k is None else f'{k:g}'}"
         for m in SOJOURN_MEANS:
             r = incidence_rates(first, len(first), m, np.random.default_rng(1))
             print(f"{label:<20} sojourn {m:g} y: " + "  ".join(
-                f"{k} {v['model']:.0f} [{v['cases']}]" for k, v in r.items() if k != "cumulative_by_80")
+                f"{b} {v['model']:.0f} [{v['cases']}]" for b, v in r.items() if b != "cumulative_by_80")
                   + f"  ({len(first)} people)")
     print("SEER: " + "  ".join(f"{lo}-{hi - 1} {v[0]:.0f}" for (lo, hi), v in SEER_BANDS.items()))
 
@@ -848,9 +911,7 @@ def run_incidence(fit_id: str, mutation_factor: float, loh_factor: float, colons
     import time
     from tumorsim.niche_model import LesionPopulation
     fit = growth_fit(fit_id)
-    p = fit_params(fit)
-    p.adenoma_mutation_factor, p.adenoma_loh_factor = mutation_factor, loh_factor
-    p.kras_first_fraction, p.lesion_kras_factor = kras_first, lesion_kras
+    p = lesion_params(fit, mutation_factor, loh_factor, kras_first, lesion_kras)
     rng = np.random.default_rng(seed)
     start, colon_of = draw_lesions(colons, fit["multiplier"], rng)
     t0 = time.time()
@@ -863,7 +924,7 @@ def run_incidence(fit_id: str, mutation_factor: float, loh_factor: float, colons
     return dict(first_invasion=[None if np.isinf(x) else float(x) for x in first],
                 fit=fit, adenoma_mutation_factor=p.adenoma_mutation_factor,
                 adenoma_loh_factor=p.adenoma_loh_factor, colons=colons, seed=seed,
-                kras_first=kras_first, lesion_kras=lesion_kras,
+                kras_first=kras_first, lesion_kras=lesion_kras, config=run_config(fit, p),
                 people_with_invasion_by_85=int(np.isfinite(first).sum()), seconds=time.time() - t0,
                 by_sojourn={str(m): incidence_rates(first, colons, m, np.random.default_rng(seed + 1))
                             for m in SOJOURN_MEANS})
@@ -1457,7 +1518,7 @@ ROLES = {"input": "taken from the literature, not fitted",
          "fitted": "the growth ensemble was fitted to these data (fitgrowth)",
          "filter": "used only to reject fits whose 95 % interval misses the band",
          "check": "not used to set anything; compared afterwards",
-         "predicted": "not used to set anything; an independent test",
+         "predicted": "not used to set any parameter, but used afterwards to compare M values and growth settings, so not independent of those choices",
          "reported": "no matching data, shown for completeness"}
 
 
