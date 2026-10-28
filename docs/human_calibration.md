@@ -725,6 +725,14 @@ unchanged. **Every crypt-level result with KRAS at its default before this secti
 computed under rule 1**: the C calibrations, the representative and ensemble incidence,
 and the KRAS scans of E03, E09 and E13 below. They have not been rerun yet.
 
+Every crypt-level run now saves a fingerprint of its fit, every model parameter and the
+lesion rule (`run_config`). `ensemble` and `ensemble-summary` use only calibration and
+incidence runs that match the current fingerprint; older ones are reported as stale and
+overwritten when their run comes up, so a rerun cannot mix rules. `incidence-summary`
+refuses to pool runs with different fingerprints. `kras` rebuilds its summary from the
+saved runs that match. `validate` labels the genetics, incidence and ensemble sections of
+[validation.md](validation.md) as legacy while they come from older runs.
+
 `run_hybrid kras` scans q × k_L. Each point runs 2 × 500 colons, with genetics pooled at
 55, 65 and 75. It also gives the read-outs the growth fit was fitted to (prevalence,
 advanced histology, growth), from the crypt-level lesions. Numerators, denominators and

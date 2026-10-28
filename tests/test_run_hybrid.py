@@ -219,3 +219,68 @@ def test_cached_runs_are_reused_only_with_the_same_config(tmp_path):
     path.write_text(json.dumps(dict(config=a, x=1)))
     assert rh.cached(path, a) == dict(config=a, x=1) and rh.cached(path, "other") is None
     assert rh.cached(tmp_path / "missing.json", a) is None
+
+
+def _genetics_rec(config, smad4):
+    return dict(config=config, adenomas_lt10mm=75, adenomas_ge10mm=25, smad4_lt10mm=smad4, smad4_ge10mm=smad4,
+                tp53_lt10mm=0.0, tp53_ge10mm=0.0)
+
+
+def test_ensemble_state_counts_only_runs_with_the_current_config(tmp_path, monkeypatch):
+    """Runs from an older lesion rule (another fingerprint) neither finish a C search nor
+    count towards the incidence cohort; they are reported as stale."""
+    monkeypatch.setattr(rh, "_cal_path", lambda h, M, C: tmp_path / "cal" / f"M{M:g}_C{C:g}.json")
+    monkeypatch.setattr(rh, "_inc_dir", lambda h, M, C: tmp_path / "inc" / f"M{M:g}_C{C:g}")
+    fit = rh.growth_fit("E01")
+    now = lambda C: rh.run_config(fit, rh.lesion_params(fit, 30.0, C))  # noqa: E731
+    for C in (0.6, 0.8):                                                  # a bracketed search, but old
+        rh._write_atomic(rh._cal_path("E01", 30.0, C), _genetics_rec("old", 0.1 if C == 0.6 else 0.4))
+    s = rh.ensemble_state(["E01"], [30.0], 0)[("E01", 30.0)]
+    assert s["gaps"] == {} and s["next"] == 0.6 and s["C"] is None and s["stale"]["genetics"] == 2
+    for C in (0.6, 0.8):
+        rh._write_atomic(rh._cal_path("E01", 30.0, C), _genetics_rec(now(C), 0.1 if C == 0.6 else 0.4))
+    rh._write_atomic(rh._inc_dir("E01", 30.0, 0.6) / "s101.json", dict(config=now(0.6), first_invasion=[None] * 500))
+    rh._write_atomic(rh._inc_dir("E01", 30.0, 0.6) / "s102.json", dict(config="old", first_invasion=[None] * 500))
+    s = rh.ensemble_state(["E01"], [30.0], 0)[("E01", 30.0)]
+    assert s["C"] == 0.6 and s["next"] is None and s["stale"] == dict(genetics=0, incidence=1)   # gaps -0.11, +0.19
+    assert s["people"] == 500 and [p.name for p in s["incidence_runs"]] == ["s101.json"]
+
+
+def test_kras_summary_keeps_earlier_points_only_from_current_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(rh, "KRAS", tmp_path)
+    fit = rh.growth_fit("E01")
+    M, C, colons, seeds = 30.0, 0.6, 500, [1, 2]
+
+    def save(q, k, seed, config=None, exploded=False):
+        cfg = config or rh.run_config(fit, rh.lesion_params(fit, M, C, q, k))
+        rh._write_atomic(rh.kras_path("E01", M, C, q, k, seed, colons),
+                         dict(kras_first=q, lesion_kras=k, seed=seed, config=cfg, exploded=exploded))
+    for s in seeds:
+        save(0.1, 3.0, s)                   # complete and current: kept
+        save(0.0, 10.0, s)                  # scanned in this call: not an earlier point
+    save(0.2, 3.0, 1)
+    save(0.2, 3.0, 2, config="old")         # one seed from the old rule: dropped
+    save(0.3, 40.0, 1, exploded=True)       # exploded; seed 2 was skipped, never saved: kept
+    save(0.05, 1.0, 1)                      # a seed missing: dropped
+    keep, dropped = rh.kras_earlier_points("E01", M, C, colons, seeds, {(0.0, 10.0)})
+    assert set(keep) == {(0.1, 3.0), (0.3, 40.0)} and dropped == 2
+    assert [r["seed"] for r in keep[(0.1, 3.0)]] == [1, 2]
+
+
+def test_incidence_summary_refuses_runs_from_different_configs(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(rh, "OUT", tmp_path)
+    for i, cfg in enumerate(("a", "b")):
+        rh._write_atomic(tmp_path / "incidence" / "x" / f"s{i}.json", dict(config=cfg, first_invasion=[None] * 10))
+    with pytest.raises(SystemExit):
+        rh.incidence_summary(SimpleNamespace(tag="x", figure="none"))
+
+
+def test_validation_marks_an_ensemble_from_an_older_rule_as_legacy(tmp_path, monkeypatch):
+    monkeypatch.setattr(rh, "VALIDATION_DOC", tmp_path / "v.md")
+    fit = dict(factor=3, sigma=1, saturation=3000, multiplier=1, arrest=0.1)
+    ens = rh.ensemble_validation([dict(head="A", fits=["A"], M=30.0, C=None)], {"A": fit})
+    rh._write_validation([], [], {}, dict(ens, legacy_rule=1))
+    assert "Legacy: every number in this section was made under lesion rule 1" in (tmp_path / "v.md").read_text()
+    rh._write_validation([], [], {}, dict(ens, legacy_rule=None))
+    assert "Legacy" not in (tmp_path / "v.md").read_text()

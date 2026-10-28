@@ -54,7 +54,7 @@ both sojourn means; drivers at 50: above the bound). ″ = the same for every fi
 | Size mix at 57: ≤ 5 / 6–9 / ≥ 10 mm | polyps 75 / 18 / 7 %, Tsai 2011 (not adenoma-only) | reported | 50 / 29 / 22 % | 50 / 29 / 22 % | 50 / 29 / 22 % | 44 / 31 / 25 % | 58 / 18 / 24 % | 54 / 31 / 16 % |
 | 6–9 mm adenomas growing over 2.3 years (95 % CI) | 28–54 %, Pickhardt 2013 (band) | filter | 26.9 % [25–29] | 26.9 % [25–29] | 26.9 % [25–29] | 27.9 % [27–29] | 34.0 % [25–44] | 28.6 % [27–30] |
 
-**Adenoma genetics (crypt-level lesions, 300 colons; adenomas pooled at 55, 65, 75)**
+**Adenoma genetics (crypt-level lesions, 300 colons; adenomas pooled at 55, 65, 75) — LEGACY for E01, E16, E20, E17, E29, E63: made under an earlier lesion rule or configuration, regenerate before use**
 
 | Observable | Data | Role | E01 | E16 | E20 | E17 | E29 | E63 |
 |---|---|---|---|---|---|---|---|---|
@@ -62,7 +62,7 @@ both sojourn means; drivers at 50: above the bound). ″ = the same for every fi
 | SMAD4 hit: < 1 cm / ≥ 1 cm | 18q loss 0.12 / 0.47, Vogelstein 1988 | calibrated | 0.24 / 0.12 (pooled 0.21, target 0.19) | = E01 | = E01 | 0.20 / 0.18 (pooled 0.19, target 0.23) | 0.23 / 0.17 (pooled 0.22, target 0.20) | 0.13 / 0.25 (pooled 0.15, target 0.19) |
 | TP53 hit: < 1 cm / ≥ 1 cm | 17p loss rare in adenomas, Vogelstein 1988 | calibrated | 0.00 / 0.00 | = E01 | = E01 | 0.01 / 0.00 | 0.01 / 0.03 | 0.06 / 0.03 |
 
-**Colorectal cancer (crypt-level lesions to 85, 3,000 people; nothing fitted)**
+**Colorectal cancer (crypt-level lesions to 85, 3,000 people; nothing fitted) — LEGACY for E01, E16, E20, E17, E29, E63: made under an earlier lesion rule or configuration, regenerate before use**
 
 | Observable | Data | Role | E01 | E16 | E20 | E17 | E29 | E63 |
 |---|---|---|---|---|---|---|---|---|
@@ -85,6 +85,10 @@ Sources of the model values (regenerate them, then rerun `validate`):
 * incidence: `run_hybrid incidence --fit <id> --colons 500 --seed 10<k> --tag ensemble/<id>/<id>_s<k>` for k = 1–6, then `incidence-summary --tag ensemble/<id> --figure none`.
 
 ## The whole growth ensemble
+
+**Legacy: every number in this section was made under lesion rule 1,
+not the current rule 2; rerun `run_hybrid ensemble` and `ensemble-summary`
+before drawing conclusions from it.**
 
 Every fit in `configs/lesion_fits.json`, grouped by growth setting (fits that differ
 only in histology share drivers and incidence), at three inside-adenoma mutation

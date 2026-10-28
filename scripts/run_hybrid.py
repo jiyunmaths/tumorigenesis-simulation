@@ -577,8 +577,7 @@ def run_genetics(fit_id: str, mutation_factor: float, loh_factor: float, colons:
     import time
     from tumorsim.niche_model import LesionPopulation
     fit = growth_fit(fit_id)
-    p = fit_params(fit)
-    p.adenoma_mutation_factor, p.adenoma_loh_factor = mutation_factor, loh_factor
+    p = lesion_params(fit, mutation_factor, loh_factor)
     rng = np.random.default_rng(seed)
     start, colon_of = draw_lesions(colons, fit["multiplier"], rng)
     les = LesionPopulation(start, p, seed=seed)
@@ -598,7 +597,7 @@ def run_genetics(fit_id: str, mutation_factor: float, loh_factor: float, colons:
     res.update(adenomas_lt10mm=int((~big).sum()), adenomas_ge10mm=int(big.sum()),
                invasive_lesions_by_80=len(invasive), people_invasive_by_80=people / colons,
                colons=colons, seconds=time.time() - t0,
-               mutation_factor=mutation_factor, loh_factor=loh_factor)
+               mutation_factor=mutation_factor, loh_factor=loh_factor, config=run_config(fit, p))
     return dict(fit=fit, seed=seed, ages=list(ages), invasive_ages=invasive, **res)
 
 
@@ -819,16 +818,38 @@ def kras_cmd(args) -> None:
               + " ".join(f"{100 * r[key]:.0f}" for key in TARGET_KEYS if key.startswith("hist_"))
               + f"  grew {r['grew']:.2f}  misfit {row['misfit']:.1f}  largest {row['largest']:,}"
               f"  [{row['adenomas_lt10mm']}+{row['adenomas_ge10mm']}]")
+    earlier, dropped = kras_earlier_points(fid, M, C, args.colons, args.seeds, set(points))
+    rows = sorted(rows + kras_rows(earlier), key=lambda r: (r["q"], r["k"]))
     out = KRAS / fid / f"M{M:g}_C{C:g}" / f"summary_n{args.colons}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists() and json.loads(out.read_text())["seeds"] != args.seeds:
         out = out.with_name(f"summary_n{args.colons}_s{'_'.join(map(str, args.seeds))}.json")
-    if out.exists():                                  # keep points scanned by earlier calls
-        prev = json.loads(out.read_text())
-        rows = [r for r in prev["rows"] if (r["q"], r["k"]) not in set(points)] + rows
-        rows.sort(key=lambda r: (r["q"], r["k"]))
-    out.write_text(json.dumps(dict(fit=fid, M=M, C=C, colons=args.colons, seeds=args.seeds, rows=rows), indent=1))
-    print(f"wrote {out}")
+    from tumorsim.niche_model import LESION_RULE
+    out.write_text(json.dumps(dict(fit=fid, M=M, C=C, colons=args.colons, seeds=args.seeds, rule=LESION_RULE,
+                                   rows=rows), indent=1))
+    print(f"wrote {out} ({len(earlier)} points from earlier scans"
+          + (f"; left out {dropped} with stale or missing runs)" if dropped else ")"))
+
+
+def kras_earlier_points(fid: str, M: float, C: float, colons: int, seeds: list[int], skip: set) -> tuple[dict, int]:
+    """Points other than skip scanned before for this fit, M, C and colons, rebuilt from
+    their saved runs: kept if every seed's run matches the current configuration (or one
+    that does exploded), else counted as dropped. Returns ({(q, k): runs}, dropped)."""
+    fit, found = growth_fit(fid), {}
+    for path in (KRAS / fid / f"M{M:g}_C{C:g}").glob(f"q*_k*_n{colons}_s*.json"):
+        rec = json.loads(path.read_text())
+        pt = (rec["kras_first"], rec["lesion_kras"])
+        if pt not in skip and rec["seed"] in seeds:
+            found.setdefault(pt, {})[rec["seed"]] = rec
+    keep, dropped = {}, 0
+    for pt, by_seed in sorted(found.items()):
+        config = run_config(fit, lesion_params(fit, M, C, *pt))
+        ok = {s: r for s, r in by_seed.items() if r.get("config") == config}
+        if len(ok) == len(seeds) or any(r["exploded"] for r in ok.values()):
+            keep[pt] = [ok[s] for s in seeds if s in ok]
+        else:
+            dropped += 1
+    return keep, dropped
 
 
 def _kras_incidence_job(job: tuple) -> tuple:
@@ -989,6 +1010,10 @@ def incidence_summary(args) -> None:
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     runs = [json.loads(f.read_text()) for f in sorted((OUT / "incidence" / args.tag).glob("*.json"))]
+    configs = {r.get("config") for r in runs}         # None: made before runs were fingerprinted
+    if len(configs) > 1:
+        raise SystemExit(f"{args.tag}: runs made with {len(configs)} different configurations; "
+                         "rerun the stale ones before pooling")
     first = np.array([np.inf if x is None else x for r in runs for x in r["first_invasion"]])
     n = len(first)
     res = {str(m): incidence_rates(first, n, m, np.random.default_rng(1)) for m in SOJOURN_MEANS}
@@ -996,7 +1021,8 @@ def incidence_summary(args) -> None:
     for m, r in res.items():
         print(f"sojourn {m} y: " + "; ".join(f"{k} {v['model']:.1f} [{v['cases']}] (SEER {v['seer']:.1f})"
                                              for k, v in r.items() if k != "cumulative_by_80"))
-    (OUT / "incidence" / f"{args.tag}.json").write_text(json.dumps(dict(people=n, runs=len(runs), by_sojourn=res), indent=1))
+    (OUT / "incidence" / f"{args.tag}.json").write_text(json.dumps(dict(people=n, runs=len(runs), config=configs.pop(),
+                                                                        by_sojourn=res), indent=1))
     if args.figure == "none":
         return
     fig, ax = plt.subplots(figsize=(6.4, 4), constrained_layout=True)
@@ -1133,20 +1159,33 @@ def _ensemble_job(job: tuple) -> tuple:
 
 
 def ensemble_state(heads, Ms, people: int) -> dict:
-    """Where every (growth, M) chain stands, from the files on disk."""
+    """Where every (growth, M) chain stands, from the files on disk. Only runs made with
+    the current fit, parameters and lesion rule count (run_config); older ones are counted
+    as stale and overwritten when their run comes up again."""
     state = {}
     for h in heads:
+        fit = growth_fit(h)
         for M in Ms:
-            gaps, recs = {}, {}
+            gaps, recs, stale = {}, {}, dict(genetics=0, incidence=0)
             for C in LOH_LADDER:
-                if _cal_path(h, M, C).exists():
-                    recs[C] = json.loads(_cal_path(h, M, C).read_text())
-                    gaps[C] = smad4_gap(recs[C])
+                rec = cached(_cal_path(h, M, C), run_config(fit, lesion_params(fit, M, C)))
+                if rec is not None:
+                    recs[C], gaps[C] = rec, smad4_gap(rec)
+                else:
+                    stale["genetics"] += _cal_path(h, M, C).exists()
             nxt = next_loh(gaps, M)
             C = chosen_loh(gaps) if gaps and nxt is None else None
-            runs = sorted(_inc_dir(h, M, C).glob("*.json")) if C is not None else []
-            state[(h, M)] = dict(gaps=gaps, next=nxt, C=C, records=recs, incidence_runs=runs,
-                                 people=sum(len(json.loads(p.read_text())["first_invasion"]) for p in runs))
+            runs, n = [], 0
+            if C is not None:
+                config = run_config(fit, lesion_params(fit, M, C))
+                for p in sorted(_inc_dir(h, M, C).glob("*.json")):
+                    if (rec := cached(p, config)) is not None:
+                        runs.append(p)
+                        n += len(rec["first_invasion"])
+                    else:
+                        stale["incidence"] += 1
+            state[(h, M)] = dict(gaps=gaps, next=nxt, C=C, records=recs, incidence_runs=runs, people=n,
+                                 stale=stale)
     return state
 
 
@@ -1192,8 +1231,10 @@ def ensemble(args) -> None:
 
     state = ensemble_state(heads, args.M, args.people)
     todo = runnable(state, {})
+    stale = {k: sum(s["stale"][k] for s in state.values()) for k in ("genetics", "incidence")}
     print(f"{len(heads)} growth settings × M {list(args.M)}: {len(todo)} runs can start now "
-          f"(more follow as C searches step on)", flush=True)
+          f"(more follow as C searches step on); ignoring {stale['genetics']} calibration and "
+          f"{stale['incidence']} incidence runs made with another configuration", flush=True)
     if args.dry_run:
         for j in todo:
             print("  ", j[:6])
@@ -1224,13 +1265,15 @@ def ensemble(args) -> None:
 
 def ensemble_summary(args) -> None:
     """Per growth setting and M: the chosen C, adenoma drivers, whether TP53 stays rare, and
-    incidence pooled over its runs; written to outputs/hybrid/incidence/ensemble_m/summary.json."""
+    incidence pooled over its runs, from runs made under the current configuration only;
+    written to outputs/hybrid/incidence/ensemble_m/summary.json with the lesion rule."""
+    from tumorsim.niche_model import LESION_RULE
     d = json.loads(FITS.read_text())
     groups = ensemble_groups(d)
     state = ensemble_state(list(groups), args.M, 0)
     out = []
     for (h, M), s in state.items():
-        row = dict(head=h, fits=groups[h], M=M, C=s["C"], searching=s["next"],
+        row = dict(head=h, fits=groups[h], M=M, C=s["C"], searching=s["next"], stale=s["stale"],
                    gaps={str(c): g for c, g in s["gaps"].items()})
         if s["C"] is not None:
             rec = s["records"][s["C"]]
@@ -1252,7 +1295,7 @@ def ensemble_summary(args) -> None:
               + (" ".join(f"{k} {v['model']:.0f}" for k, v in inc.items() if k != "cumulative_by_80")
                  + f" [{row['people']} people]" if inc else ""))
     ENS.mkdir(parents=True, exist_ok=True)
-    (ENS / "summary.json").write_text(json.dumps(out, indent=1))
+    (ENS / "summary.json").write_text(json.dumps(dict(rule=LESION_RULE, rows=out), indent=1))
     print(f"wrote {ENS / 'summary.json'}")
 
 
@@ -1301,11 +1344,16 @@ def validate(args) -> None:
                 cached[f] = dict(fit=fits[f], readouts=r)
                 (cache / f"fast_{f}.json").write_text(json.dumps(cached[f], indent=1))
     fast = {f: cached[f]["readouts"] for f in reps}
-    gen, inc = {}, {}
+    gen, inc, legacy = {}, {}, dict(genetics=[], incidence=[])
     for f in reps:
         M, C = cal[f]["adenoma_mutation_factor"], cal[f]["adenoma_loh_factor"]
         gen[f] = json.loads((OUT / "genetics" / f"sweep_{head[f]}" / f"M{M:g}_C{C:g}.json").read_text())
         inc[f] = json.loads((OUT / "incidence" / "ensemble" / f"{head[f]}.json").read_text())
+        hfit = growth_fit(head[f])
+        config = run_config(hfit, lesion_params(hfit, M, C))
+        for k, rec in (("genetics", gen[f]), ("incidence", inc[f])):
+            if rec.get("config") != config:
+                legacy[k].append(f)
     niche = json.loads(NICHE_RESULTS.read_text())
     pr = {g: bootstrap_pr([t for p in sorted((NICHE_COMPETITION / g).glob("seed*.json"))
                            for t in json.loads(p.read_text())["trials"]]) for g in ("APC", "KRAS", "TP53", "WT")}
@@ -1403,7 +1451,9 @@ def validate(args) -> None:
         f"{100 * GROWTH_BAND[0]:.0f}–{100 * GROWTH_BAND[1]:.0f} %, Pickhardt 2013 (band)", "filter", cells,
         values={f: fast[f]["grew"] for f in reps})
 
-    G = "Adenoma genetics (crypt-level lesions, 300 colons; adenomas pooled at 55, 65, 75)"
+    stale = lambda k: (f" — LEGACY for {', '.join(legacy[k])}: made under an earlier lesion rule or "  # noqa: E731
+                       "configuration, regenerate before use") if legacy[k] else ""
+    G = "Adenoma genetics (crypt-level lesions, 300 colons; adenomas pooled at 55, 65, 75)" + stale("genetics")
     same = lambda f, s: "= " + head[f] if head[f] != f else s                 # noqa: E731
     add(G, "KRAS in ≥ 10 % of cells: < 1 cm / ≥ 1 cm", "≈ 0.2 / 0.55, Vogelstein 1988; 2012 series",
         "calibrated", {f: same(f, f"{gen[f]['kras_lt10mm']:.2f} / {gen[f]['kras_ge10mm']:.2f}") for f in reps})
@@ -1418,7 +1468,7 @@ def validate(args) -> None:
     add(G, "TP53 hit: < 1 cm / ≥ 1 cm", "17p loss rare in adenomas, Vogelstein 1988", "calibrated",
         {f: same(f, f"{gen[f]['tp53_lt10mm']:.2f} / {gen[f]['tp53_ge10mm']:.2f}") for f in reps})
 
-    K = "Colorectal cancer (crypt-level lesions to 85, 3,000 people; nothing fitted)"
+    K = "Colorectal cancer (crypt-level lesions to 85, 3,000 people; nothing fitted)" + stale("incidence")
     for lo, hi in SEER_BANDS:
         band = f"{lo}-{hi - 1}"
         s = inc[reps[0]]["by_sojourn"]["2.0"][band]
@@ -1437,11 +1487,17 @@ def validate(args) -> None:
     add("Summary", "Outside tolerance (†): fitted / growth filter / predicted", "", "",
         {f: " / ".join(f"{outside[f][r][1]} of {outside[f][r][0]}" for r in ("fitted", "filter", "predicted"))
          for f in reps})
-    summary_path = ENS / "summary.json"
-    ens = ensemble_validation(json.loads(summary_path.read_text()), fits) if summary_path.exists() else None
+    from tumorsim.niche_model import LESION_RULE
+    summary_path, ens = ENS / "summary.json", None
+    if summary_path.exists():
+        summary = json.loads(summary_path.read_text())
+        rule, summary = (1, summary) if isinstance(summary, list) else (summary["rule"], summary["rows"])
+        ens = ensemble_validation(summary, fits)
+        ens["legacy_rule"] = rule if rule != LESION_RULE else None
     _write_validation(rows, reps, groups, ens)
-    (OUT / "validation.json").write_text(json.dumps(dict(rows=rows, outside=outside,
-                                                         ensemble=ens and ens["by_M"]), indent=1))
+    (OUT / "validation.json").write_text(json.dumps(dict(rows=rows, outside=outside, legacy=legacy,
+                                                         ensemble=ens and ens["by_M"],
+                                                         ensemble_legacy_rule=ens and ens["legacy_rule"]), indent=1))
     print(f"wrote {VALIDATION_DOC} and {OUT / 'validation.json'}")
 
 
@@ -1553,8 +1609,13 @@ def _write_validation(rows: list[dict], reps: list[str], groups: dict, ens: dict
               "* incidence: `run_hybrid incidence --fit <id> --colons 500 --seed 10<k> --tag"
               " ensemble/<id>/<id>_s<k>` for k = 1–6, then `incidence-summary --tag ensemble/<id> --figure none`.", ""]
     if ens:
-        lines += ["## The whole growth ensemble", "",
-                  "Every fit in `configs/lesion_fits.json`, grouped by growth setting (fits that differ",
+        lines += ["## The whole growth ensemble", ""]
+        if ens.get("legacy_rule") is not None:
+            from tumorsim.niche_model import LESION_RULE
+            lines += [f"**Legacy: every number in this section was made under lesion rule {ens['legacy_rule']},",
+                      f"not the current rule {LESION_RULE}; rerun `run_hybrid ensemble` and `ensemble-summary`",
+                      "before drawing conclusions from it.**", ""]
+        lines += ["Every fit in `configs/lesion_fits.json`, grouped by growth setting (fits that differ",
                   "only in histology share drivers and incidence), at three inside-adenoma mutation",
                   "factors M. At each M, C is set from the SMAD4 data alone (ladder search, 300 colons,",
                   "seed 7); an M is ruled out for a setting if TP53 loss is then not rare in adenomas;",
