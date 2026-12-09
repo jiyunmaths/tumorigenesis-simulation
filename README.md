@@ -632,16 +632,19 @@ immune parameters were calibrated in either geometry.
 | 3 | Immune cells (CD8 T / NK): mutation burden, chemokine, killing, B2M / PD-L1 evasion | done (basic) |
 | 4 | VEGF from hypoxic cells, sprouting, tip migration, perfusion of new vessels | done (basic) |
 | 5 | 3D crypt patch: sheet epithelium, matrix-free fields, 3D GUI view, driver controls | done (basic) |
-| 6 | Human calibration: human 2D section (Potten profile, 7-cell niche, λ = 1.3/yr, emergent APC/KRAS niche advantage) and a per-crypt niche model for decades ([docs/human_calibration.md](docs/human_calibration.md)) | in progress |
+| 6 | Human calibration: human 2D section (Potten profile, 7-cell niche, λ = 1.3/yr, emergent APC/KRAS niche advantage) and a per-crypt niche model for decades ([docs/human_calibration.md](docs/human_calibration.md)) | done (basic) |
+| 7 | Hybrid adenoma and cancer model: lesion growth fitted to screening prevalence, histology and growth (65-fit ensemble); inside-adenoma mutation and 18q instability calibrated to adenoma genetics; predicted colorectal cancer incidence compared with SEER 1975–79; one validation table across scales ([docs/validation.md](docs/validation.md)); KRAS mechanisms | in progress (ensemble rerun under lesion rule 2 pending) |
 
 ## Usage
 
-Requires Python ≥ 3.10 with numpy, scipy, matplotlib and pyyaml. `numba` is optional but
-gives about a 10× speed-up of the ODEs (about 1.3 s per simulated day on 8 crypts). Set
-`TUMORSIM_NO_NUMBA=1` to force the NumPy path.
+Requires Python ≥ 3.10 with numpy, scipy, matplotlib, pyyaml and numba. The per-crypt
+niche model and the hybrid pipeline (`tumorsim/niche_model.py`, `scripts/run_hybrid.py`)
+are compiled with numba and have no NumPy version. In the agent model numba gives about a
+10× speed-up of the ODEs (about 1.3 s per simulated day on 8 crypts); set
+`TUMORSIM_NO_NUMBA=1` to force its NumPy path, which the tests compare against.
 
 ```bash
-pip install -e ".[test,fast]"
+pip install -e ".[test]"
 ```
 
 Installing gives three commands: `tumorsim-homeostasis`, `tumorsim-evolution` and
@@ -762,14 +765,21 @@ tumorsim/            model package
   cells.py           struct-of-arrays cell storage
   simulation.py      main loop: fields → ODEs → phases → death → division → mutation
   recorder.py        time series, profiles, snapshots, milestones
+  niche_model.py     per-crypt niche model over decades (numba): colon-scale crypts,
+                     crypt-level lesions (LesionPopulation) and the fast size model
   viz.py             plots
   gui/               local web GUI (server.py, static/index.html, static/view3d.js)
   cli/               tumorsim-gui, tumorsim-evolution, tumorsim-homeostasis commands
 scripts/             shims for the commands, summarize_milestones, analyse_immune,
-                     compare_dims (2D vs 3D controls), figure scripts
-configs/             YAML overrides (3d, no_mutation, no_mutation_3d, immune_off/cd8/nk/both, ...)
+                     compare_dims (2D vs 3D controls), figure scripts;
+                     human calibration: calibrate_human, niche_competition,
+                     run_niche_model, run_hybrid (growth fit, adenoma genetics, KRAS
+                     scans, cancer incidence, ensemble, validation table)
+configs/             YAML overrides (3d, no_mutation, no_mutation_3d, immune_off/cd8/nk/both, ...);
+                     hybrid inputs: lesion_initiations.json, lesion_fits.json (growth
+                     ensemble), adenoma_genetics.json (inside-adenoma factors M and C)
 tests/               pytest suite
-docs/                model_spec.md, figures/
+docs/                model_spec.md, human_calibration.md, validation.md, figures/
 ```
 
 ## References

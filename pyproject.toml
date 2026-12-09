@@ -3,11 +3,12 @@ name = "tumorsim"
 version = "0.1.0"
 description = "Multiscale agent-based model of colon-crypt tumorigenesis"
 requires-python = ">=3.10"
-dependencies = ["numpy", "scipy", "matplotlib", "pyyaml"]
+# numba: the per-crypt niche model (tumorsim/niche_model.py) is compiled and has no NumPy
+# version; the agent model's ODE kernel and 3D field solver also use it when available.
+dependencies = ["numpy", "scipy", "matplotlib", "pyyaml", "numba>=0.60"]
 
 [project.optional-dependencies]
 test = ["pytest"]
-fast = ["numba>=0.60"]          # compiled ODE kernel (about 10x); NumPy fallback otherwise
 
 [build-system]
 requires = ["setuptools>=61"]
