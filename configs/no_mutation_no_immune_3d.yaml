@@ -1,0 +1,8 @@
+# 3D patch, no new driver mutations (passengers still accumulate) and no immune system.
+# The 3D counterpart of no_mutation_no_immune.yaml.
+geometry:
+  dim: 3
+mutation:
+  mu: 0.0
+immune:
+  enabled: false

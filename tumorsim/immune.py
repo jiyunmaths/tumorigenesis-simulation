@@ -19,13 +19,12 @@ import numpy as np
 
 from . import genotype
 from .config import ImmuneParams
-from .geometry import STROMA, VESSEL, Tissue
+from .geometry import STROMA, VESSEL
 
 if TYPE_CHECKING:
     from .simulation import Simulation
 
 T_CELL, NK_CELL = 0, 1
-_OFFSETS = [(dr, dc) for dr in (-1, 0, 1) for dc in (-1, 0, 1) if dr or dc]
 
 
 def kill_rates(kind: int, alleles: np.ndarray, tmb: np.ndarray, exhaustion: float,
@@ -40,14 +39,35 @@ def kill_rates(kind: int, alleles: np.ndarray, tmb: np.ndarray, exhaustion: floa
     return p.kill_rate_nk * stressed * (1.0 - mhc)
 
 
+def neighbour_table(tissue) -> np.ndarray:
+    """(sites, offsets) flat indices of each site's neighbours in `tissue.offsets` order,
+    −1 where a neighbour leaves the vertical range; periodic axes wrap, as in `wrap`."""
+    shape = tissue.shape
+    coords = np.indices(shape).reshape(len(shape), -1)
+    table = np.empty((coords.shape[1], len(tissue.offsets)), dtype=np.intp)
+    for j, o in enumerate(tissue.offsets):
+        c = coords + np.array(o)[:, None]
+        valid = (c[0] >= 0) & (c[0] < shape[0])
+        c[0] = np.clip(c[0], 0, shape[0] - 1)
+        for ax in range(1, len(shape)):
+            c[ax] %= shape[ax]
+        table[:, j] = np.where(valid, np.ravel_multi_index(tuple(c), shape), -1)
+    return table
+
+
 class ImmuneSystem:
-    def __init__(self, tissue: Tissue, p: ImmuneParams, rng: np.random.Generator):
+    def __init__(self, tissue, p: ImmuneParams, rng: np.random.Generator,
+                 cap_scale: float = 1.0):
         self.tissue, self.p, self.rng = tissue, p, rng
+        self.max_cells = round(p.max_cells * cap_scale)  # see GeometryParams.cap_reference_sites
         self.grid = np.full(tissue.shape, -1, dtype=np.int64)
+        # neighbour lookups by flat index: each move or kill is then a few array
+        # operations instead of tuple arithmetic over 8 (2D) or 26 (3D) offsets
+        self._nbr = neighbour_table(tissue)
+        self._passable = np.isin(tissue.types, (STROMA, VESSEL)).reshape(-1)
         self.chemokine = np.zeros(tissue.shape)
         self.kind: list[int] = []
-        self.row: list[int] = []
-        self.col: list[int] = []
+        self.flat: list[int] = []          # flat grid index of each immune cell
         self.born: list[float] = []
         self.exhaustion: list[float] = []
         self.progress: list[float] = []
@@ -55,6 +75,30 @@ class ImmuneSystem:
         self.recruited = 0
 
     # ---------------------------------------------------------------- state
+    @property
+    def site(self) -> list[tuple]:
+        """Grid coordinates of every immune cell (live or not), derived from `flat`."""
+        coords = np.unravel_index(np.asarray(self.flat, dtype=np.intp), self.tissue.shape)
+        return list(zip(*(c.tolist() for c in coords)))
+
+    @property
+    def row(self) -> list[int]:
+        return [s[0] for s in self.site]
+
+    @property
+    def col(self) -> list[int]:
+        return [s[-1] for s in self.site]
+
+    def positions(self) -> np.ndarray:
+        """(n, ndim + 1) array of site coordinates and kind for live immune cells."""
+        idx = self.live()
+        out = np.zeros((len(idx), self.tissue.ndim + 1), dtype=np.int64)
+        if len(idx):
+            out[:, :-1] = np.column_stack(np.unravel_index(np.asarray(self.flat)[idx],
+                                                           self.tissue.shape))
+            out[:, -1] = np.asarray(self.kind)[idx]
+        return out
+
     def live(self) -> np.ndarray:
         return np.flatnonzero(np.asarray(self.alive, dtype=bool))
 
@@ -77,7 +121,7 @@ class ImmuneSystem:
         if stressed.any():
             cells = idx[stressed]
             imm = genotype.immunogenicity(pop.tmb[cells], self.p.neoantigen_half)
-            strength[pop.row[cells], pop.col[cells]] = self.p.chemokine_base + imm
+            strength[pop.coords(cells)] = self.p.chemokine_base + imm
         self.chemokine = sim.micro.secreted(strength, self.p.chemokine_length_um,
                                             previous=self.chemokine if self.chemokine.any() else None)
 
@@ -95,69 +139,67 @@ class ImmuneSystem:
 
     def _recruit(self, sim: "Simulation", dt: float) -> None:
         p = self.p
-        room = p.max_cells - len(self.live())
+        room = self.max_cells - len(self.live())
         if room <= 0 or self.chemokine.max() < p.recruit_threshold:
             return
         sites = np.argwhere(sim.vasc.perfused(sim.t) & (self.chemokine >= p.recruit_threshold)
                             & (self.grid < 0))
         if not len(sites):
             return
-        chem = self.chemokine[sites[:, 0], sites[:, 1]]
+        chem = self.chemokine[tuple(sites.T)]
         enter = self.rng.random(len(sites)) < -np.expm1(-p.recruit_rate * chem * dt)
-        for r, c in sites[enter][:room]:
+        for row in sites[enter][:room]:
             kind = T_CELL if self.rng.random() < p.t_cell_fraction else NK_CELL
-            self._add(kind, int(r), int(c), sim.t)
+            self._add(kind, tuple(int(v) for v in row), sim.t)
 
-    def _add(self, kind: int, r: int, c: int, t: float) -> int:
+    def _add(self, kind: int, site: tuple, t: float) -> int:
         i = len(self.kind)
-        for lst, v in ((self.kind, kind), (self.row, r), (self.col, c), (self.born, t),
+        flat = int(np.ravel_multi_index(site, self.tissue.shape))
+        for lst, v in ((self.kind, kind), (self.flat, flat), (self.born, t),
                        (self.exhaustion, 0.0), (self.progress, 0.0), (self.alive, True)):
             lst.append(v)
-        self.grid[r, c] = i
+        self.grid[site] = i
         self.recruited += 1
         return i
 
     def _die(self, i: int) -> None:
         self.alive[i] = False
-        self.grid[self.row[i], self.col[i]] = -1
+        self.grid.reshape(-1)[self.flat[i]] = -1
 
     def _move(self, i: int, sim: "Simulation", dt: float) -> None:
         """Steps up the chemokine gradient through tissue (stroma, vessels, cells)."""
-        ny, nx = self.tissue.shape
-        types = self.tissue.types
+        # flat views (the grids are C-contiguous), so writes to igrid land in self.grid
+        igrid, sgrid, chem = self.grid.reshape(-1), sim.grid.reshape(-1), self.chemokine.reshape(-1)
         self.progress[i] += self.p.speed_um_h * dt / self.tissue.dx
         while self.progress[i] >= 1.0:
             self.progress[i] -= 1.0
-            r0, c0 = self.row[i], self.col[i]
-            options, weights = [], []
-            for dr, dc in _OFFSETS:
-                r, c = r0 + dr, (c0 + dc) % nx
-                if not 0 <= r < ny or self.grid[r, c] >= 0:
-                    continue
-                if types[r, c] not in (STROMA, VESSEL) and sim.grid[r, c] < 0:
-                    continue                          # no empty lumen
-                options.append((r, c))
-                weights.append(self.p.chemotaxis * (self.chemokine[r, c] - self.chemokine[r0, c0]))
-            if not options:
+            here = self.flat[i]
+            nb = self._nbr[here]
+            nb = nb[nb >= 0]
+            # one immune cell per site, and no empty lumen
+            nb = nb[(igrid[nb] < 0) & (self._passable[nb] | (sgrid[nb] >= 0))]
+            if not len(nb):
                 return
-            w = np.exp(np.array(weights) - max(weights))
-            r, c = options[self.rng.choice(len(options), p=w / w.sum())]
-            self.grid[r0, c0] = -1
-            self.grid[r, c] = i
-            self.row[i], self.col[i] = r, c
+            weights = self.p.chemotaxis * (chem[nb] - chem[here])
+            w = np.exp(weights - weights.max())
+            # rng.choice(len(nb), p=w / w.sum()), written out: the same draw and result,
+            # without choice's per-call argument checks
+            cdf = (w / w.sum()).cumsum()
+            cdf /= cdf[-1]
+            to = int(nb[cdf.searchsorted(self.rng.random(), side="right")])
+            igrid[here] = -1
+            igrid[to] = i
+            self.flat[i] = to
 
     def _kill(self, i: int, sim: "Simulation", dt: float) -> None:
-        p, pop = self.p, sim.pop
-        ny, nx = self.tissue.shape
-        r0, c0 = self.row[i], self.col[i]
-        targets = []
-        for dr, dc in [(0, 0)] + _OFFSETS:
-            r, c = r0 + dr, (c0 + dc) % nx
-            if 0 <= r < ny and sim.grid[r, c] >= 0:
-                targets.append(sim.grid[r, c])
-        if not targets:
+        p, pop, sgrid = self.p, sim.pop, sim.grid.reshape(-1)
+        here = self.flat[i]
+        nb = self._nbr[here]
+        sites = np.concatenate(([here], nb[nb >= 0]))    # own site first, then offset order
+        targets = sgrid[sites]
+        targets = targets[targets >= 0]
+        if not len(targets):
             return
-        targets = np.array(targets)
         alleles = pop.alleles[targets]
         if self.kind[i] == T_CELL and genotype.pd_l1(alleles).any():
             self.exhaustion[i] += p.exhaustion_pdl1_rate * dt

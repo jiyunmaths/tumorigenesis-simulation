@@ -1,0 +1,41 @@
+{
+  "t": 192.0,
+  "live": 763,
+  "cells": "8cadff26ead2e7ab",
+  "state": "280205e0cd172b5e",
+  "counts": {
+    "anoikis": 35,
+    "apoptosis": 46,
+    "births": 1658,
+    "blocked": 0,
+    "killed_by_NK": 64,
+    "killed_by_T": 168,
+    "necrosis": 0,
+    "shed": 1318
+  },
+  "tumour_counts": {
+    "anoikis": 25,
+    "apoptosis": 6,
+    "births": 426,
+    "blocked": 0,
+    "killed_by_NK": 64,
+    "killed_by_T": 167,
+    "necrosis": 0,
+    "shed": 46
+  },
+  "milestones": {
+    "APC+KRAS cell": 0.0,
+    "APC-null cell": 0.0,
+    "APC-null crypt": 145.6,
+    "angiogenesis": 5.0,
+    "carcinoma": 95.1,
+    "immune escape": 149.4
+  },
+  "vessels": "eec01c39a1a61211",
+  "new_vessel_sites": 4,
+  "immune": "ca78d13147686b89",
+  "immune_live": 30,
+  "o2": "92aa0d62b456b4c3",
+  "mutations": 166,
+  "mutation_log": "8e2b951664c2d018"
+}

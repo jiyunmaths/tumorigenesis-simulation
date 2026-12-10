@@ -4,7 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tumorsim</title>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }
+</script>
 <style>
+  [hidden] { display: none !important; }
   :root {
     color-scheme: light;
     --surface-0: #f4f4f1; --surface-1: #fcfcfb; --border: #e2e1dc;
@@ -127,6 +133,9 @@
     <div class="card">
       <h2>Settings</h2>
       <p class="hint" style="margin:0 0 10px">Applied when you press Reset.</p>
+      <div class="field"><span>Geometry</span>
+        <select id="dim"><option value="2">2D section (8 crypts)</option>
+          <option value="3">3D patch (3 × 3 crypts)</option></select></div>
       <div class="field"><span>Scenario</span>
         <select id="scenario"><option value="sporadic">Sporadic</option>
           <option value="fap">FAP (germline APC hit)</option><option value="lynch">Lynch (germline MLH1 hit)</option></select></div>
@@ -151,8 +160,19 @@
       <label class="inline"><input type="checkbox" id="showVessels" checked> new vessels</label>
       <label class="inline"><input type="checkbox" id="showImmune" checked> immune cells</label>
     </div>
+    <div class="views" role="group" aria-label="3D view controls" id="controls3d" hidden>
+      <label class="inline">cut <select id="cutAxis">
+        <option value="y">side-on, front to back</option><option value="x">side-on, left to right</option>
+        <option value="depth">horizontal</option><option value="off">no cut</option></select></label>
+      <input id="cutIndex" type="range" min="0" max="35" value="18" aria-label="Cut position" style="width:140px">
+      <span id="cutLabel" class="hint" style="margin:0"></span>
+      <label class="inline">normal epithelium <select id="normalMode">
+        <option value="faint">faint</option><option value="solid">solid</option>
+        <option value="hidden">hidden</option></select></label>
+    </div>
     <div class="mapwrap">
       <canvas id="map" aria-label="Tissue map"></canvas>
+      <div id="view3d" hidden aria-label="3D tissue view"></div>
       <div class="tip" id="tip"></div>
     </div>
     <div class="legend" id="legend"></div>
@@ -212,23 +232,31 @@ async function control(action, extra = {}) {
   $("error").textContent = "";
   try { await api("/api/control", { action, ...extra }); }
   catch (e) { $("error").textContent = e.message; }
-  if (action === "reset") { series = {}; frame = null; }
+  if (action === "reset") {
+    series = {}; frame = null;
+    await loadStatic();                              // the geometry may have changed
+  }
   poll(true);
 }
 
 // ---------------------------------------------------------------- settings
+function cryptOptions(n, selected) {
+  $("crypt").innerHTML = Array.from({ length: n }, (_, k) =>
+    `<option value="${k}" ${k === selected ? "selected" : ""}>${k + 1}</option>`).join("");
+}
 function buildSettings() {
   const st = S.settings;
+  $("dim").value = String(st.dim);
   $("scenario").value = st.scenario; $("seed").value = st.seed;
   for (const k of ["mutation", "angiogenesis", "immune"]) $(k).checked = st[k];
   $("genes").innerHTML = S.genes.filter(g => g !== "RB1").map(g =>
     `<label class="inline"><input type="checkbox" value="${g}" ${st.initial_genotype.includes(g) ? "checked" : ""}> ${g}</label>`).join("");
-  $("crypt").innerHTML = Array.from({ length: S.n_crypts }, (_, k) =>
-    `<option value="${k}" ${k === st.initial_crypt ? "selected" : ""}>${k + 1}</option>`).join("");
+  cryptOptions(S.n_crypts, st.initial_crypt);
   $("speed").value = String(st.hours_per_tick);
 }
 function settingsFromForm() {
   return {
+    dim: parseInt($("dim").value, 10),
     scenario: $("scenario").value, seed: parseInt($("seed").value || "1", 10),
     mutation: $("mutation").checked, angiogenesis: $("angiogenesis").checked, immune: $("immune").checked,
     initial_genotype: [...document.querySelectorAll("#genes input:checked")].map(x => x.value),
@@ -480,9 +508,11 @@ async function poll(force = false) {
   busy = true;
   try {
     const n = (series.t || []).length;
-    frame = await api(`/api/state?since=${n}`);
+    const q = S.ndim === 3 ? `&field=${FIELD_VIEWS.has(view) ? view : "o2"}&axis=${cutAxis()}&index=${$("cutIndex").value}` : "";
+    frame = await api(`/api/state?since=${n}${q}`);
     if (frame.series_len < n) series = {};          // simulation was reset elsewhere
     for (const [k, vals] of Object.entries(frame.series)) (series[k] ||= []).push(...vals);
+    if (S.ndim === 3) { drawHeader(); draw3D(); drawSide(); return; }
     layers = {};
     const types = { key: Int16Array, stage: Int8Array, phase: Int8Array, tmb: Int32Array, free: Int8Array,
                     o2: Float32Array, vegf: Float32Array, chemokine: Float32Array };
@@ -493,24 +523,117 @@ async function poll(force = false) {
   } finally { busy = false; }
 }
 
-async function init() {
+// ---------------------------------------------------------------- 3D
+const FIELD_VIEWS = new Set(["o2", "vegf", "chemokine"]);
+let view3d = null, view3dModule = null;
+
+function cutAxis() { const a = $("cutAxis").value; return a === "off" ? "y" : a; }
+function cutLength() {
+  const [nr, ny, nx] = S.shape;
+  return { y: ny, x: nx, depth: nr }[cutAxis()];
+}
+function updateCutLabel() {
+  const a = $("cutAxis").value, i = +$("cutIndex").value, dx = S.dx;
+  $("cutLabel").textContent = a === "off" ? "" :
+    a === "depth" ? `depth ${((i - S.surface_row) * dx).toFixed(0)} µm` : `${a} = ${(i * dx).toFixed(0)} µm`;
+}
+function colourOf3D(cells, i) {
+  const C = colours();
+  if (view === "phase") return C.phase[cells.phase[i]];
+  const st = cells.stage[i], rgb = C.stage[st];
+  return st === 5 ? rgb.map(v => Math.round(v * 0.55)) : rgb;      // evasive: darker shade
+}
+function draw3D() {
+  if (!view3d || !frame || !frame.cells) return;
+  const C = colours();
+  view3d.update(frame, {
+    normal: $("normalMode").value, axis: cutAxis(), index: +$("cutIndex").value,
+    cutOn: $("cutAxis").value !== "off", vessels: $("showVessels").checked,
+    immune: $("showImmune").checked, showField: FIELD_VIEWS.has(view) && $("cutAxis").value !== "off",
+    ramp: FIELD_VIEWS.has(view) ? C.ramps[view] : null, rampMax: RAMP_MAX[view], colourOf: colourOf3D,
+  });
+  drawLegend3D(C);
+}
+function drawLegend3D(C) {
+  const stage = view3d && frame ? Uint8Array.from(atob(frame.cells.stage), ch => ch.charCodeAt(0)) : [];
+  const counts = new Array(6).fill(0);
+  for (const s of stage) counts[s]++;
+  let html = view === "phase"
+    ? PHASES.map((p, k) => `<span>${swatch(C.phase[k])}${p}</span>`).join("")
+    : S.stages.map((name, k) => k === 5
+        ? `<span>${swatch(C.stage[4].map(v => Math.round(v * 0.55)))}${name} (darker shade) · ${counts[k]}</span>`
+        : `<span>${swatch(C.stage[k])}${name} · ${counts[k]}</span>`).join("");
+  if (FIELD_VIEWS.has(view)) {
+    const [a, b] = C.ramps[view], unit = view === "o2" ? " mmHg" : "";
+    html += `<span>${view === "o2" ? "O₂" : view} on the cut: 0${unit}<span class="ramp" style="background:linear-gradient(90deg,rgb(${a}),rgb(${b}))"></span>≥ ${RAMP_MAX[view]}${unit}</span>`;
+  }
+  html += `<span>${swatch(hex(css("--vessel")))}capillary</span>`;
+  if ($("showVessels").checked) html += `<span>${swatch(hex(css("--new-vessel")))}new vessel</span>`;
+  if ($("showImmune").checked) html += `<span><b style="color:${css("--t-cell")}">◆</b> CD8 T cell</span>
+    <span><b style="color:${css("--nk-cell")}">◆</b> NK cell</span>`;
+  html += `<span class="hint" style="margin:0">drag to rotate · scroll to zoom</span>`;
+  $("legend").innerHTML = html;
+}
+async function setMode() {
+  const three = S.ndim === 3;
+  map.hidden = three; $("view3d").hidden = !three; $("controls3d").hidden = !three;
+  if (view3d) { view3d.dispose(); view3d = null; }
+  if (!three) return;
+  if (!view3dModule) view3dModule = await import("/view3d.js");
+  view3d = view3dModule.createView($("view3d"), S, css);
+  $("cutIndex").max = cutLength() - 1;
+  $("cutIndex").value = Math.floor(cutLength() / 2);
+  updateCutLabel();
+  view3d.element.addEventListener("mousemove", (e) => {
+    const hit = view3d.pick(e.clientX, e.clientY);
+    if (!hit) return hideTip();
+    const dx = S.dx;
+    const tip = $("tip");
+    tip.innerHTML = `<b>${(hit.x * dx).toFixed(0)}, ${(hit.y * dx).toFixed(0)} µm, depth ${((hit.r - S.surface_row) * dx).toFixed(0)} µm</b>
+      <div>${S.stages[hit.stage]}</div><div>genotype: ${geneLabel(hit.key)}</div>
+      <div>mutation burden: ${hit.tmb} · phase ${PHASES[hit.phase]}</div>
+      <div>${hit.free ? "off the epithelial layer" : "in the epithelial layer"}</div>`;
+    tip.style.display = "block";
+    const wrap = map.parentElement.getBoundingClientRect();
+    let x = e.clientX - wrap.left + 14, y = e.clientY - wrap.top + 14;
+    if (x + tip.offsetWidth > wrap.width) x -= tip.offsetWidth + 28;
+    tip.style.left = x + "px"; tip.style.top = y + "px";
+  });
+  view3d.element.addEventListener("mouseleave", hideTip);
+}
+async function loadStatic() {
   S = await api("/api/static");
   S.typesArr = decode(S.types, Int8Array);
-  buildSettings(); buildCharts();
+  off = null;                                       // 2D offscreen buffer depends on the shape
+  buildSettings();
+  await setMode();
+}
+
+async function init() {
+  await loadStatic();
+  buildCharts();
   $("views").innerHTML = VIEWS.map(([k, n]) => `<button data-view="${k}" aria-pressed="${k === view}">${n}</button>`).join("");
   $("views").addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
     view = b.dataset.view;
     document.querySelectorAll("#views button").forEach(x => x.setAttribute("aria-pressed", x === b));
-    drawMap();
+    S.ndim === 3 ? poll(true) : drawMap();
   });
+  $("dim").onchange = () => cryptOptions(S.crypts_by_dim[$("dim").value], +$("crypt").value);
+  $("cutAxis").onchange = () => {
+    $("cutIndex").max = cutLength() - 1; $("cutIndex").value = Math.floor(cutLength() / 2);
+    updateCutLabel(); poll(true);
+  };
+  $("cutIndex").oninput = () => { updateCutLabel(); poll(true); };
+  $("normalMode").onchange = draw3D;
   $("run").onclick = () => control("run");
   $("pause").onclick = () => control("pause");
   $("step").onclick = () => control("step", { hours: 24 });
   $("reset").onclick = () => control("reset", settingsFromForm());
   $("speed").onchange = () => control("speed", { hours_per_tick: parseFloat($("speed").value) });
-  $("showVessels").onchange = drawMap; $("showImmune").onchange = drawMap;
-  window.addEventListener("resize", () => { drawMap(); drawSide(); });
+  const redraw = () => (S.ndim === 3 ? draw3D() : drawMap());
+  $("showVessels").onchange = redraw; $("showImmune").onchange = redraw;
+  window.addEventListener("resize", () => { if (view3d) view3d.resize(); redraw(); drawSide(); });
   await poll(true);
   setInterval(poll, 500);
 }

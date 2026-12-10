@@ -23,7 +23,7 @@ a crypt in homeostasis.
 | 2 | Stochastic mutation at division (two-hit TSGs, LOH, dominant KRAS, MMR mutator), sporadic / FAP / Lynch scenarios, escape from the monolayer, anoikis, contact inhibition, invasion, milestones | built (§6–§8) |
 | 3 | Immune cells (CD8 T / NK): mutation burden → neoantigens, chemokine recruitment, killing, B2M / PD-L1 evasion | built (§11) |
 | 4 | VEGF from hypoxic cells, sprouting, tip migration, perfusion of new vessels | built (§10) |
-| 5 | 3D domain | |
+| 5 | 3D patch of 3 × 3 crypt tubes: sheet epithelium, matrix-free field solver, domain-scaled caps, 3D GUI view, driver controls | built (§12) |
 
 ## 2. Geometry (2D longitudinal section through a row of crypts)
 
@@ -305,3 +305,51 @@ the simulation.
 IFN-γ-induced PD-L1 (adaptive resistance), regulatory T cells, macrophages, and immune
 memory.
 
+## 12. 3D domain (Phase 5)
+
+`geometry.dim: 3` (see `configs/3d.yaml`) replaces the 2D section with a square patch of
+`grid_crypts` × `grid_crypts` = 3 × 3 crypts on the same 10 µm grid. Axis 0 is vertical
+(zero-flux top and bottom); both horizontal axes are periodic. Shape 81 × 36 × 36.
+
+**Crypts.** Each crypt is centred in a `crypt_pitch` = 12-site block. Its lumen is the
+column of sites within `lumen_radius` = 1.5 of the axis, open at the surface (row 30); the
+wall is the one-site ring outside it; a 3 × 3 cap closes the base (row 70). Below the
+bases lies `submucosa_rows` of stroma.
+
+**Epithelial sheet.** Each crypt owns a sheet of 624 slots: the base cap (height 0), the
+wall rings (height 1 + levels above the base) and the surface of its block (wall top +
+Chebyshev rings outward). Sheet neighbours are 26-adjacent slots of the same sheet.
+Extrusion slots are those bordering another crypt's sheet, i.e. the block boundary ridge;
+they are never in the niche.
+
+**Division on the sheet.** The daughter takes a neighbouring slot of greater height, or
+one of equal height with probability `lateral_division` = 0.25 (or if no higher slot
+exists). Occupants are pushed along a random path of strictly rising height; equal-height
+steps are allowed only from non-extrusion slots. The walk ends at an empty slot, or at a
+dead end or the ridge, where the cell there is shed. Off-layer cells, escape, anoikis,
+crowding and invasion use the same rules as 2D with 26-neighbour adjacency.
+
+**Vessels and fields.** Capillaries run vertically every `vessel_spacing_3d` = 4 sites
+along block edges and corners, over a plexus below the bases (calibrated so the minimum
+epithelial O₂ matches 2D, 6.9 mmHg). Quasi-steady fields are solved by Jacobi-
+preconditioned conjugate gradients on the 7-point stencil, matrix-free in numba
+(`tumorsim/_fields3d.py`), warm-started from the previous field or from zero. Its dot
+products are parallel reductions, so field values can differ by about 10⁻¹⁵ between thread
+counts: 3D runs are reproducible to round-off, not bitwise (2D runs are bit-exact).
+
+**Domain-scaled caps.** `immune.max_cells` and `angiogenesis.max_tips` were set on the 2D
+section (`geometry.cap_reference_sites` = 7,776 sites). Other domains multiply them by
+sites / 7,776: 13.5 in 3D, giving 5,400 immune cells and 540 tips. Setting the reference
+to 0 keeps them fixed.
+
+**Milestones.** As in 2D. "APC-null crypt" requires a crypt's whole epithelium (surface
+included) to be APC-null in both geometries. A second endpoint, "APC-null crypt base and
+walls", ignores the surface, again in both geometries; it is kept in `recorder.endpoints`
+(written to milestones.json) rather than in the milestone record, so the 2D regression
+fingerprint is unchanged. The two differ most in 3D, where surface corners (four ridges
+meeting) are fed by one neighbour and can hold an old cell for weeks.
+
+**Validation (wild type, 35 days).** 621 cells per crypt (613–626), 120 births per crypt per
+day against 114 shed + 4.5 apoptosis + 1.2 anoikis, 5.2-day turnover, labelling index 0.55
+at the base falling below 0.05 by 180 µm, epithelial O₂ 17.4 mmHg mean and 6.9 minimum.
+Niche fixation after a median of 26 days; 7 of 9 crypts monoclonal by day 150.

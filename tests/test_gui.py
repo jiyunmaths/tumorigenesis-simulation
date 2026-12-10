@@ -61,12 +61,42 @@ def test_http_api_serves_page_state_and_commands():
         assert _wait(lambda: ctrl.status == "paused" and ctrl.sim.t >= 1.0 - 1e-9)
         state = json.loads(urllib.request.urlopen(base + "/api/state?since=0").read())
         assert state["series_len"] == len(state["series"]["t"]) and state["t"] >= 1.0 - 1e-9
-        bad = urllib.request.Request(base + "/api/control", data=b'{"action": "explode"}',
-                                     headers={"Content-Type": "application/json"})
-        try:
-            urllib.request.urlopen(bad)
-            raise AssertionError("bad action accepted")
-        except urllib.error.HTTPError as err:
-            assert err.code == 400
+        for body in (b'{"action": "explode"}', b'{"action": "speed", "hours_per_tick": NaN}'):
+            bad = urllib.request.Request(base + "/api/control", data=body,
+                                         headers={"Content-Type": "application/json"})
+            try:
+                urllib.request.urlopen(bad)
+                raise AssertionError(f"bad command accepted: {body!r}")
+            except urllib.error.HTTPError as err:
+                assert err.code == 400
     finally:
         server.shutdown()
+
+
+def test_three_d_state_lists_cells_and_slices_the_field():
+    ctrl = Controller()
+    ctrl.control("reset", dim=3, initial_genotype=["APC", "KRAS"], initial_crypt=4, immune=False)
+    sim = ctrl.sim
+    assert sim.tissue.ndim == 3
+    static = ctrl.static()
+    assert static["ndim"] == 3 and static["n_crypts"] == 9
+    assert static["crypts_by_dim"] == {2: 8, 3: 9}
+    caps = np.frombuffer(base64.b64decode(static["capillaries"]), dtype=np.int16).reshape(-1, 3)
+    assert len(caps) > 0 and (caps.max(axis=0) < np.array(sim.tissue.shape)).all()
+
+    state = ctrl.state(0, field="o2", axis="x", index=7)
+    cells = state["cells"]
+    pos = np.frombuffer(base64.b64decode(cells["pos"]), dtype=np.int16).reshape(-1, 3)
+    stage = np.frombuffer(base64.b64decode(cells["stage"]), dtype=np.int8)
+    assert len(pos) == len(stage) == len(sim.pop.live())
+    assert all(sim.grid[tuple(p)] >= 0 for p in pos[:50])           # positions are real cells
+    assert (stage == 3).sum() == len(sim.tissue.crypts[4].base_slots)  # seeded niche
+
+    sl = state["slice"]
+    values = np.frombuffer(base64.b64decode(sl["values"]), dtype=np.float32)
+    assert (sl["rows"], sl["cols"]) == (sim.tissue.shape[0], sim.tissue.shape[1])
+    np.testing.assert_allclose(values.reshape(sl["rows"], sl["cols"]), sim.micro.o2[:, :, 7], rtol=1e-6)
+
+    depth = ctrl.state(0, field="vegf", axis="depth", index=10 ** 6)  # clipped to the grid
+    assert depth["slice"]["index"] == sim.tissue.shape[0] - 1
+    assert ctrl.state(0, axis="bogus")["slice"]["axis"] == "y"       # bad input falls back

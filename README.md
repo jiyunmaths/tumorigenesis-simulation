@@ -58,7 +58,9 @@ process (vessels, immunity, a germline hit) is switched on or off.
 5. Compare **sporadic, FAP and Lynch** scenarios to see how a germline hit changes the
    timing and route of progression.
 6. Add **tumour angiogenesis** and **immune surveillance** (CD8 T and NK cells), and test how
-   vessels, neoantigen load and immune evasion change progression. Later: a 3D domain.
+   vessels, neoantigen load and immune evasion change progression.
+7. Repeat the key experiments in a **3D patch of crypts**, to see which 2D results survive
+   the change of geometry.
 
 ## Methods
 
@@ -77,6 +79,29 @@ The full specification, with every equation, parameter and calibration decision,
   They push neighbours up to 3 sites to make room. Their contact signal is the occupied
   fraction of the neighbouring sites they could grow into, so the epithelial wall does not
   count as crowding.
+
+### 3D patch (3 × 3 crypt tubes)
+- **Geometry:** a 360 × 360 µm patch, periodic sideways, holding 9 crypt tubes 400 µm deep
+  (one per 120 µm block, lumen radius 15 µm), with 300 µm of gut lumen above and stroma
+  below: 81 × 36 × 36 sites, 13.5 times the 2D section. Capillaries run down the stroma
+  every 40 µm at block edges and corners, over a plexus below the crypt bases.
+- **Epithelial sheet:** each crypt's epithelium is a sheet of 624 slots (the 3 × 3 base cap,
+  the wall rings and its share of the surface) with a height that rises up the wall and
+  across the surface to a ridge on the block boundary. A dividing cell puts its daughter in
+  a higher neighbouring slot, or sideways with probability 0.25. It then pushes cells along a
+  random path of rising height until a gap opens or the path reaches the ridge, where a
+  cell is shed. The 9 base slots are the stem-cell niche.
+- **Same cell model:** ODEs, mutation, escape, angiogenesis and immunity are unchanged. The
+  fields are solved by a matrix-free conjugate-gradient solver (numba). The immune-cell
+  and sprout caps were set on the 2D section, so they scale with the number of sites
+  (400 → 5,400 immune cells, 40 → 540 tips).
+- **Verified against 2D:** a 35-day wild-type run gives 621 cells per crypt (range
+  613–626), 5.2-day turnover (2D: 4.2), a labelling index of 0.55 at the base falling below
+  0.05 by 180 µm (2D: 190 µm), and epithelial O₂ of 17.4 mmHg mean, 6.9 minimum. Clonal
+  drift is slower: the 9-cell niche fixes on one clone after a median of 26 days, and 7 of
+  9 crypts are monoclonal by day 150. The other two still hold a second clone; in a seeded
+  run the last old cell sat on a surface corner, where four ridges meet and a single
+  neighbour feeds the slot, which is the likely place here too.
 
 ### Microenvironment (reaction–diffusion)
 - **Equation:** steady-state `∇²c − (dx/L)² c + κ(c_blood − c) + s = 0`. Each sink is set by a
@@ -202,7 +227,7 @@ There are 78 automated tests (`python -m pytest`). They cover:
 > biological rate, which raises mutation supply *relative to* selection, cell turnover and
 > immune killing. It does not simply rescale the clock: regimes where mutations are rare and
 > selection has time to act between them are not represented. Absolute days are therefore
-> meaningless, and even the balance between drift and selection differs from the real
+> meaningless, and even the balance between mutation supply and selection differs from the real
 > tissue.
 
 ### 1. Normal tissue stays in homeostasis (no mutations, 35 days, 8 crypts)
@@ -333,23 +358,32 @@ The conclusions survive, but the magnitudes shift: CD8-only control of the MSI t
 overstated by the unmatched arm (173 unmatched, 279 matched, 238 with both), because that arm
 had 1.33× the CD8 recruitment.
 
-**Sensitivity.** The ranking of the two escape routes is a parameter choice, not a result:
+**Sensitivity (exploratory).** Each alternative parameter value was run with **two seeds**,
+so these sweeps show how much a conclusion depends on a parameter, not effect sizes. Values
+are tumour cells at day 30 with both effectors; per-seed values are given where n = 2.
 
-| MSI + PD-L1 gain, both effectors | Tumour at day 30 |
-|---|---|
-| Immune off | 1,936 |
-| Default (PD-L1 exhaustion 0.1 h⁻¹) | 1,760 (−9 %) |
-| **PD-L1 exhaustion switched off** | **423 (−78 %)** |
-| PD-L1 exhaustion 0.2 h⁻¹ | 1,806 (−7 %) |
+| Condition | Tumour at day 30 | vs immune off |
+|---|---|---|
+| MSI + PD-L1 gain, immune off (4 seeds) | 1,936 [1,875–2,023] | |
+| MSI + PD-L1 gain, default exhaustion 0.1 h⁻¹ (4 seeds) | 1,760 [1,632–1,816] | −9 % |
+| MSI + PD-L1 gain, **exhaustion switched off** | **445, 401** | −78 % |
+| MSI + PD-L1 gain, exhaustion 0.2 h⁻¹ | 1,908, 1,705 | −7 % |
+| MSI + B2M loss, default (4 seeds) | 156 [77–247] | −92 % |
 
-PD-L1 only beats B2M loss because of the exhaustion rule — which needs no antigen
-recognition and never recovers, the least defensible part of the immune model. Remove it and
-the PD-L1 tumour is strongly controlled. The B2M route, by contrast, depends on NK strength
-in the expected direction but is controlled across the whole range tested (−70 % at
-0.25 h⁻¹, −92 % at 1.0, −94 % at 2.0), and PD-L1 is insensitive to NK strength because those
-cells keep MHC-I.
+**Exhaustion strongly amplifies PD-L1-mediated escape, but it does not set the ranking on
+its own.** Switching it off cuts the PD-L1 tumour from about 1,760 to about 420 cells. Even
+then, the PD-L1 tumours (445 and 401) stay larger than every B2M-loss run (77–247; 77 and
+147 for the same seed labels). Two other rules favour PD-L1 and could explain the remaining
+gap: PD-L1 directly blocks 80 % of T-cell killing (`pdl1_block`), and NK cells attack
+MHC-I-negative cells but not PD-L1⁺ cells, which keep MHC-I. Which of these determines the
+ranking has not been separated. That would need controlled comparisons, such as varying
+`pdl1_block`, or B2M loss with NK killing switched off. Exhaustion is still the least
+defensible rule in the immune model (it needs no antigen recognition and never recovers),
+so the size of PD-L1's advantage depends on it. The B2M route depends on NK strength in the
+expected direction but is controlled across the range tested (−70 % at 0.25 h⁻¹, −92 % at
+1.0, −94 % at 2.0). PD-L1 tumours do not respond to NK strength, because they keep MHC-I.
 
-### 6. Immunoediting: the test is saturated, so it cannot answer the question
+### 6. Immunoediting: these frequency comparisons do not isolate selection
 
 Earlier I claimed immune pressure selected the escape genotypes in invading clones. The
 counterfactual — the same Lynch scenario with immunity **off** — shows that claim was not
@@ -363,17 +397,24 @@ MHC-I loss among dysplastic cells, median [min–max] over 5 seeds:
 | Immunity on | 29 % [0–96] | 38 % [0–85] | 53 % [6–90] | 77 % [17–97] |
 | Immunity off | 17 % [0–96] | 21 % [0–98] | 83 % [74–98] | **98 % [92–99]** |
 
-**The experiment is saturated.** MHC-I loss reaches 92–99 % in *all five* immunity-off runs.
-At the default rates an MLH1-null lineage loses both B2M alleles with probability 43 % after
-10 divisions and 79 % after 20, with no selection at all. When escape is nearly certain by
-drift, no comparison of its frequency can detect selection on top — the same reason high
-mutation burden obscures selection signals in real sequencing data (Zapata et al., 2023).
+**Late frequencies are near fixation without immunity.** MHC-I loss reaches 92–99 % by
+day 120 in all five immunity-off runs. At the default rates an MLH1-null lineage loses both
+B2M alleles with probability 43 % after 10 divisions and 79 % after 20, from mutation supply
+alone, with no selection. Near fixation, the late endpoint has no room to show *additional
+positive enrichment* under immunity. Earlier time points are mostly not saturated (medians
+17–21 % at days 30–60 without immunity, although single runs range from 0 to 98 %), and
+depletion under immunity could still be studied. High mutation rates can likewise mask weak negative selection in tumour
+sequencing data (Zapata et al., 2023).
 
-So the correct statement is **not** "mutation supply explains it and selection contributes
-nothing". It is that **this design cannot distinguish the two**, and my earlier evidence
-(escape preceding invasion, dominating invading cells) was equally consistent with the null.
-A real test needs a mutation rate low enough that escape is not almost guaranteed; that is a
-separate experiment, not a reinterpretation of this one.
+However, these comparisons also differ between arms in mutation supply, division history
+and population composition: immunity shrinks the tumour and changes which lineages divide.
+So **the current frequency comparisons do not isolate selection from mutation and
+demographic differences.** My earlier evidence (escape preceding invasion, dominating
+invading cells) is consistent with selection and with these other explanations. Two designs
+could separate them: a lower mutation rate, so escape is not almost guaranteed from
+supply alone; or competition between pre-existing clones (escape-positive and
+escape-negative) with further driver mutation switched off, so frequencies change only by
+differential survival and division.
 
 **What the counterfactual does establish** is that immunity restrains these tumours:
 
@@ -383,10 +424,112 @@ separate experiment, not a reinterpretation of this one.
 | Tumour-cell births | 13,378 [6,881–37,611] | 34,517 [13,805–63,969] |
 | Immune kills of tumour cells | 9,449 [2,920–14,516] | 0 |
 | Seeds reaching carcinoma | 3/5 (95 % CI 15–95 %) | 5/5 (95 % CI 48–100 %) |
+| Kaplan–Meier median time to carcinoma | 66.3 d | 70.9 d |
+| Restricted mean carcinoma-free time to day 120 | 82.2 d | 62.0 d |
+| Median day, progressing runs only | 54.1 d (n = 3) | 70.9 d (n = 5) |
 
-The roughly eightfold difference in tumour size is consistent across seeds. The difference in
-carcinoma incidence is **not** established: with 5 seeds the exact intervals (15–95 % and
-48–100 %) overlap almost entirely.
+Runs without carcinoma are censored at day 120. The last row drops the two immune-on runs
+that never progressed, which biases it towards earlier progression with immunity; it is
+shown only to make that bias visible. The two censoring-aware summaries **disagree**: the
+Kaplan–Meier median is still earlier with immunity (66.3 vs 70.9 days), while the restricted
+mean carcinoma-free time is longer (82.2 vs 62.0 days), because two immune-on runs never
+progressed. Five runs per arm do not establish a timing effect in either direction.
+
+**Matched comparisons.** The two arms are not independent samples: runs with the same seed
+start from the same tissue and share their random history until the arms first draw
+differently. Same-seed runs are therefore treated as matched pairs and compared with exact
+paired tests (`analyse_immune`). The p-values are conditional on assumptions that seed
+matching alone does not establish:
+
+- pairs from different seeds are independent of each other;
+- Wilcoxon signed-rank (size): under the null, the within-pair log ratio off/on is
+  symmetric about zero;
+- paired permutation (carcinoma-free time) and exact McNemar (incidence): under the null,
+  the "on" and "off" labels are exchangeable within each pair.
+
+With 5 pairs the smallest attainable two-sided p is 2/32 = 0.0625.
+
+- **Tumour size:** smaller with immunity in all 5 pairs, so the direction is consistent.
+  The magnitude is not: within-pair ratios range from 1.4× to 16.4× (median 9.2×; ratio of
+  arm medians 8.6×). Wilcoxon signed-rank p = 0.0625 under the assumptions above, the
+  smallest value five pairs allow.
+- **Carcinoma incidence:** 3/5 vs 5/5, two discordant pairs, exact McNemar p = 0.50. Not
+  established.
+- **Carcinoma-free time:** +20 d restricted mean with immunity, paired permutation
+  p = 0.19. Not established.
+
+These p-values hold only under the assumptions listed; read them as descriptions of how
+consistent the matched differences are, not as tests that could have reached significance.
+A non-significant result is not evidence of no effect.
+
+### 7. The driver controls in 3D: the same steps; immune effects comparable only early
+
+The seeded controls of §2 were repeated in the 3D patch (centre crypt, no new driver
+mutations, angiogenesis on, 40 days), 3 seeds per arm in each geometry. The four-driver
+control was also run with immunity off (2D 40 days, 3D 25 days). The 2D section has 92
+epithelial slots per crypt and 3,152 stroma sites, against 624 and 56,925 in 3D. Sizes are
+therefore given per crypt-epithelium slot, and the adenoma and carcinoma thresholds (30
+and 10 cells, held for 48 h) are also scaled by crypt size (×6.8). Values are median
+[min–max] over 3 seeds; across geometries the tissues differ, so nothing is paired, and
+with 3 seeds the comparisons are descriptive (`scripts/compare_dims.py`).
+
+| Immunity on, day 40 unless stated | 2D section | 3D patch |
+|---|---|---|
+| **APC⁻/⁻:** tumour | none, 3/3 | none, 3/3 |
+| Base and walls APC⁻/⁻ (day) | 6.2 [5.2–6.5] | 19.2 [17.0–19.4] |
+| Whole epithelium, surface included, APC⁻/⁻ (day) | 6.4 [5.3–7.1] | not reached, 0/3 |
+| **APC⁻/⁻ + KRAS\*:** adenoma, scaled threshold (day) | 6.2 [5.2–6.9] | 8.8 [8.8–10.0] |
+| Cells in the crypt lumen per crypt slot | 0.73 [0.70–0.73] | 0.49 [0.48–0.53] |
+| Invasion | none, 3/3 | none, 3/3 |
+| **Four drivers:** carcinoma, scaled threshold (day) | 3.6 [3.1–3.7] | 4.2 [4.0–4.4] |
+| Angiogenesis (day) | 20.4 [20.4–22.9] | 21.0 [19.8–21.2] |
+| Immune cells per 100 tumour cells, day 20 | 15.5 [14.4–15.7] | 6.3 [6.2–6.4] |
+
+![2D vs 3D driver controls](docs/figures/results_3d_vs_2d.png)
+![Four-driver tumour in 3D, day 10](docs/figures/example_3d_four_driver_day10.png)
+
+**The progression steps carry over.** APC loss alone converts the crypt but forms no tumour,
+APC + KRAS fills the crypt lumen without invading, and only the four-driver genotype invades,
+in every 3D seed as in 2D. Timings at size-scaled thresholds are similar, somewhat later in
+3D. The unscaled thresholds would have suggested the opposite (3D adenoma at day 4.1, 2D at
+6.2), only because 30 cells are a smaller share of a 3D crypt.
+
+**Crypt conversion is slower in 3D, by the same criterion.** Both conversion endpoints are
+defined identically in the two geometries. With the base and walls as the endpoint,
+conversion takes two to three times as long in 3D, consistent with the slower clonal drift
+of the larger niche (Methods, 3D patch). With the whole epithelium, surface included, 3D APC⁻/⁻
+crypts do not convert at all by day 40: a few surface corner slots keep their original
+cells. That difference is mostly about the corners, so the base-and-walls endpoint is the
+one to compare.
+
+**Immune effect on the four-driver tumour, within each geometry** (same-seed on/off pairs,
+tumour cells with immunity on ÷ off):
+
+| | Day 15 | Day 20 | Day 25 |
+|---|---|---|---|
+| 2D | 0.84, 0.88, 0.95 | 0.88, 0.90, 0.90 | **0.66, 0.52, 0.71** |
+| 3D | 0.90, 0.87, 0.90 | 0.92, 0.89, 0.91 | 0.93, 0.92, 0.93 |
+| 3D stroma occupancy, immunity off | 26 % | 51 % | **76 %** |
+
+Up to day 20, immunity shrinks the tumour by about 10 % in both geometries. After that the
+2D effect grows: without immunity the 2D stromal tumour keeps growing (22 → 24 → 29 % of the
+stroma at days 15, 20, 25), while with immunity it stops and shrinks (18 → 20 → 17 %), so
+the 2D plateau is an immune effect. With immunity on, the 3D runs lack that plateau, and
+their infiltrate stays lower (6 vs 16 immune cells per 100 tumour cells at day 20). But
+these 3D runs cannot show whether the plateau is absent in 3D. By day 25 the immune-off 3D
+tumour already fills 76 % of the stroma, against a maximum of about 80 %, so the box
+compresses any on/off difference. Geometry, tissue capacity, epithelial organisation and
+vascular layout also all change together between the two domains. The supported
+statement is narrower: **with immunity on, these 3D runs lack the transient growth plateau
+seen in 2D, and they saturate before a later immune effect could be measured.** Testing
+the difference needs a larger 3D domain, or a slower-growing tumour, compared before
+saturation.
+
+Two further observations are descriptive only. The non-invasive APC + KRAS adenoma also
+draws far fewer immune cells per tumour cell in 3D (1.5 vs 12.7 at day 15). And keeping the
+immune cap at its 2D value (400 cells) cuts immune kills from about 150,000 to 16,000 by
+day 40, yet changes final size by only 3 %, because the box is already full. None of the
+immune parameters were calibrated in either geometry.
 
 **Observations so far**
 1. **Each step needs its own hit, and the steps compose.** APC loss alone gives a
@@ -400,19 +543,21 @@ carcinoma incidence is **not** established: with 5 seeds the exact intervals (15
    Both burdens are controlled, but differently: the low-burden tumour is cut by about
    60 % while its births *rise* (churn), the high-burden one by about 90 % with births
    falling (suppression). Final size alone would have conflated the two.
-3. **The two escape routes fail and succeed against different effectors, and the ranking
-   between them is a parameter choice.** B2M loss evades T cells but is punished by NK
-   cells; PD-L1 gain evades both. The sensitivity sweep shows why that ranking should not
-   be read as a result: switching off PD-L1-driven exhaustion alone turns the PD-L1 tumour
-   from −9 % to −78 %, so "PD-L1 is the better route" rests entirely on an exhaustion rule
-   that has no recovery and needs no antigen recognition — the least defensible part of
-   the immune model.
-4. **The immunoediting question is still open, because the test saturates.** Escape
-   genotypes reach 92–99 % with immunity switched off, so their dominance in invading
-   clones is uninformative about selection (§6). Immunity does cut tumour size about
-   eightfold; the apparent drop in carcinoma incidence (3/5 vs 5/5) is within sampling
-   error. Answering the selection question needs a lower mutation rate, not more seeds at
-   this one.
+3. **The two escape routes fail and succeed against different effectors.** B2M loss evades
+   T cells but is punished by NK cells; PD-L1 gain largely evades both. PD-L1-driven
+   exhaustion strongly amplifies the PD-L1 route: switching it off moves the PD-L1 tumour
+   from −9 % to −78 %. It does not reverse the ranking, though: without exhaustion the
+   PD-L1 tumours (two exploratory seeds) are still larger than every B2M-loss run.
+   Separating the other contributors (direct PD-L1 blocking, NK sparing of MHC-I⁺ cells)
+   needs controlled comparisons that have not been run.
+4. **The immunoediting question is still open.** The frequency comparisons do not isolate
+   selection from mutation supply and demographic differences between arms, and MHC-I loss
+   is near fixation by day 120 even without immunity (§6). Tumours are smaller with
+   immunity in all 5 seed-matched pairs (within-pair ratio 1.4–16.4×; paired p = 0.0625,
+   the minimum for 5 pairs, conditional on the assumptions in §6). Differences in carcinoma incidence (3/5 vs 5/5) and timing
+   (the Kaplan–Meier median and restricted mean disagree) are not established. A lower mutation rate, or
+   competition between pre-existing clones with further mutation switched off, could
+   address selection.
 5. **Germline hits shift the route.** FAP converts crypts to APC⁻/⁻ in every run (median
    day 14), yet reaches adenoma in only 1/5 and carcinoma in 0/5 by day 120, while Lynch
    reaches carcinoma in 3/5. No sporadic run formed a tumour. Whether the FAP stall is
@@ -425,9 +570,23 @@ carcinoma incidence is **not** established: with 5 seeds the exact intervals (15
 7. **Angiogenesis matters where oxygen is limiting.** New vessels enlarge the part of the
    tumour growing into the anoxic lumen by about 75 %, and leave the stroma-invading part
    unchanged.
+8. **In 3D the progression steps hold; the immune comparison is limited by the box.** The
+   same hits unlock the same steps at similar size-scaled times. Up to day 20 immunity
+   shrinks the four-driver tumour by about 10 % in both geometries. Later, the 2D tumour
+   shows an immune-caused plateau that the immunity-on 3D runs lack, but the 3D patch
+   fills before a later immune effect could be measured there (§7).
 
 ### Limitations
-- **2D section:** one crypt layer; crypt fission and 3D polyp shape are not represented.
+- **Geometry:** the 2D section is one crypt layer. The 3D patch holds 9 crypts and fills
+  within about three weeks with an invasive tumour, so later sizes, and immune effects
+  after about day 20, measure the box. Neither has crypt fission, and the 3D surface
+  corners turn over slowly, an artefact of the sheet rule.
+- **3D reproducibility is to round-off, not bitwise:** the 3D field solver sums in parallel,
+  so field values can differ by about 10⁻¹⁵ between thread counts. Rerunning the 3D
+  controls with a different thread count gave identical cell trajectories. 2D runs are
+  bit-exact.
+- **3D replication:** 3 seeds per arm, and the immune parameters were calibrated (loosely)
+  in 2D only.
 - **Compressed time:** a raised mutation rate and few seeds, so absolute times are not
   physiological.
 - **Simplified angiogenesis:** no vessel regression, blood flow or leakiness, and no stroma
@@ -450,12 +609,19 @@ carcinoma incidence is **not** established: with 5 seeds the exact intervals (15
 - **Calibrated, not fitted:** the proliferation profile, anoikis and contact-inhibition
   parameters were tuned to give qualitatively correct behaviour. They have not been fitted
   to data.
-- **Replication is modest:** 4–5 seeds per arm. Differences smaller than the seed-to-seed
-  spread quoted in each table should not be read as real, and incidence differences out of
-  5 runs carry 95 % intervals roughly 50 points wide.
-- **The mutation rate saturates some questions.** At μ = 10⁻³ an MLH1-null lineage loses
-  B2M almost certainly within 20 divisions, so experiments about selection *for* escape
-  cannot work at this rate (§6). Lowering μ would need proportionally longer runs.
+- **Replication is modest:** 4 seeds per arm in the immune factorial and matched controls,
+  5 in the immunoediting counterfactual, and only **2 per condition in the sensitivity
+  sweeps**, which are exploratory. Differences smaller than the seed-to-seed spread quoted
+  in each table should not be read as real. Incidence out of 5 runs carries 95 % intervals
+  roughly 50 points wide, and arms are compared with exact tests, not by whether intervals
+  overlap.
+- **The mutation rate limits some questions.** At μ = 10⁻³ an MLH1-null lineage loses B2M
+  with probability 79 % within 20 divisions. Late escape frequencies are therefore near
+  fixation even without immunity, which leaves no room to show further positive enrichment.
+  Earlier time points and depletion under immunity are less affected, but mutation supply
+  and demography still confound frequency comparisons (§6). Lower μ (with proportionally
+  longer runs) or clone-competition experiments without further mutation are possible
+  fixes.
 
 ## Roadmap
 
@@ -465,17 +631,26 @@ carcinoma incidence is **not** established: with 5 seeds the exact intervals (15
 | 2 | Stochastic mutation, scenarios, escape from the layer, anoikis, invasion | done |
 | 3 | Immune cells (CD8 T / NK): mutation burden, chemokine, killing, B2M / PD-L1 evasion | done (basic) |
 | 4 | VEGF from hypoxic cells, sprouting, tip migration, perfusion of new vessels | done (basic) |
-| 5 | 3D crypt domain | planned |
+| 5 | 3D crypt patch: sheet epithelium, matrix-free fields, 3D GUI view, driver controls | done (basic) |
+| 6 | Human calibration: human 2D section (Potten profile, 7-cell niche, λ = 1.3/yr, emergent APC/KRAS niche advantage) and a per-crypt niche model for decades ([docs/human_calibration.md](docs/human_calibration.md)) | done (basic) |
+| 7 | Hybrid adenoma and cancer model: lesion growth fitted to screening prevalence, histology and growth (65-fit ensemble); inside-adenoma mutation and 18q instability calibrated to adenoma genetics; predicted colorectal cancer incidence compared with SEER 1975–79; one validation table across scales ([docs/validation.md](docs/validation.md)); KRAS mechanisms | in progress (ensemble rerun under lesion rule 2 pending) |
 
 ## Usage
 
-Requires Python ≥ 3.10 with numpy, scipy, matplotlib and pyyaml. `numba` is optional but
-gives about a 10× speed-up of the ODEs (about 1.3 s per simulated day on 8 crypts). Set
-`TUMORSIM_NO_NUMBA=1` to force the NumPy path.
+Requires Python ≥ 3.10 with numpy, scipy, matplotlib, pyyaml and numba. The per-crypt
+niche model and the hybrid pipeline (`tumorsim/niche_model.py`, `scripts/run_hybrid.py`)
+are compiled with numba and have no NumPy version. In the agent model numba gives about a
+10× speed-up of the ODEs (about 1.3 s per simulated day on 8 crypts); set
+`TUMORSIM_NO_NUMBA=1` to force its NumPy path, which the tests compare against.
 
 ```bash
-pip install -e ".[test,fast]"
+pip install -e ".[test]"
 ```
+
+Installing gives three commands: `tumorsim-homeostasis`, `tumorsim-evolution` and
+`tumorsim-gui`. From a source checkout, `python -m scripts.<name>` runs the same code (the
+examples below use that form). The analysis and figure scripts read this repository's
+`outputs/` and `docs/`, so they are only available from a checkout.
 
 ```bash
 python -m scripts.run_homeostasis --days 28 --burn-in 7
@@ -494,6 +669,14 @@ python -m scripts.run_evolution --config configs/no_mutation_no_angiogenesis.yam
 ```
 
 ```bash
+python -m scripts.run_evolution --config configs/no_mutation_3d.yaml --initial-genotype APC+KRAS --initial-crypt 4 --days 40 --seed 1 --out outputs/evolution/control_APC+KRAS_seed1_3d
+```
+
+```bash
+python -m scripts.compare_dims
+```
+
+```bash
 python -m scripts.summarize_milestones
 ```
 
@@ -504,8 +687,10 @@ python -m scripts.analyse_immune
 Each run writes `run.json` with the fully resolved configuration (not a path to a mutable
 YAML file), the command line, the environment and the git revision, so a result can always
 be traced to the code and parameters that produced it. Every result reported above was
-produced at revision `d253968`, and `tumorsim/` has not changed since that commit — later
-commits touch only the analysis and figure scripts, which do not affect simulation output.
+produced at revision `d253968`. `tumorsim/` has since been generalised to 3D, and a
+bit-exact regression test (`tests/test_regression_2d.py`) checks that the 2D simulation
+output is unchanged by that work; other later commits touch only analysis and figure
+scripts.
 Runs made before a fix are archived rather than deleted, with a note saying why they are
 superseded (see `outputs/archive_burden0/`).
 
@@ -516,25 +701,33 @@ python -m pytest
 ### Interactive GUI
 
 ```bash
-python -m scripts.gui
+tumorsim-gui
 ```
 
 Then open <http://localhost:8765>. The page talks to a small local Python server (standard
 library only), which runs the simulation in a background thread:
 
 - **Run / Pause / Step 1 day / Reset**, with a speed setting (simulated hours per update).
-- **Settings, applied on Reset:** scenario, seed, driver mutations, angiogenesis and
+- **Settings, applied on Reset:** geometry (the 2D section or the 3D patch of 3 × 3
+  crypts), scenario, seed, driver mutations, angiogenesis and
   immunity on or off, and a starting genotype for one crypt's stem cells.
 - **Tissue map** with five views: tumour stage, cell-cycle phase, O₂, VEGF and chemokine.
   New vessels and CD8 T / NK cells can be drawn on top. Hover any site to see its cell's
   genotype, mutation burden, phase and the local fields.
+- **3D view** (three.js, loaded from a CDN): drag to rotate and scroll to zoom. A cut plane
+  (side-on or horizontal, with a position slider) opens the tissue, and the field views
+  draw O₂, VEGF or chemokine on the cut face. Normal epithelium can be faint, solid or
+  hidden, so a clone stands out. Hover a cell for its genotype, burden and phase.
 - **Side panel:** live counts, milestone times, and charts of tumour cells, immune cells,
   immune kills and new vessels (hover for values).
 
 - `run_homeostasis` is the wild-type validation (mutation switched off).
 - `run_evolution` takes `--scenario` (`sporadic`, `fap`, `lynch`) and `--seed`. It writes
   genotype maps, an evolution plot, `timeseries.npz`, `mutations.csv` and `milestones.json`
-  to `outputs/evolution/<name>_seed<seed>/`.
+  to `outputs/evolution/<name>_seed<seed>/`, with a `_3d` suffix for the 3D patch (2D runs
+  keep the unsuffixed names of the results reported above). Both run commands refuse to
+  write into a directory that already holds a run's results; `--overwrite` replaces them
+  (deleting only the files the command writes) and `--out` picks another directory.
 - `--initial-genotype` gives the stem cells at one crypt base a chosen set of driver losses;
   `--initial-tmb` sets their mutation burden (default: one per altered allele).
 - `analyse_immune` prints the replicated immune factorial and the immunoediting
@@ -561,8 +754,10 @@ escape:
 ```
 tumorsim/            model package
   config.py          all parameters (dataclasses)
-  geometry.py        crypt section, epithelial chains, vessels, signal sources
+  geometry.py        2D crypt section and 3D crypt patch: epithelial chains / sheets,
+                     vessels, signal sources
   microenvironment.py  reaction–diffusion solver (O2, glucose, Wnt, BMP, EGF, VEGF)
+  _fields3d.py       matrix-free conjugate gradients for 3D fields (numba)
   vasculature.py     angiogenesis: sprouting, tip migration, perfusion
   immune.py          chemokine, CD8 T and NK agents, killing, exhaustion
   intracellular.py   ODE network, integrator (NumPy) ; _kernel.py  numba version
@@ -570,12 +765,21 @@ tumorsim/            model package
   cells.py           struct-of-arrays cell storage
   simulation.py      main loop: fields → ODEs → phases → death → division → mutation
   recorder.py        time series, profiles, snapshots, milestones
+  niche_model.py     per-crypt niche model over decades (numba): colon-scale crypts,
+                     crypt-level lesions (LesionPopulation) and the fast size model
   viz.py             plots
-  gui/               local web GUI (server.py + static/index.html)
-scripts/             run_homeostasis, run_evolution, gui, summarize_milestones, figure scripts
-configs/             YAML overrides (no_mutation, immune_off/cd8/nk/both, ...)
+  gui/               local web GUI (server.py, static/index.html, static/view3d.js)
+  cli/               tumorsim-gui, tumorsim-evolution, tumorsim-homeostasis commands
+scripts/             shims for the commands, summarize_milestones, analyse_immune,
+                     compare_dims (2D vs 3D controls), figure scripts;
+                     human calibration: calibrate_human, niche_competition,
+                     run_niche_model, run_hybrid (growth fit, adenoma genetics, KRAS
+                     scans, cancer incidence, ensemble, validation table)
+configs/             YAML overrides (3d, no_mutation, no_mutation_3d, immune_off/cd8/nk/both, ...);
+                     hybrid inputs: lesion_initiations.json, lesion_fits.json (growth
+                     ensemble), adenoma_genetics.json (inside-adenoma factors M and C)
 tests/               pytest suite
-docs/                model_spec.md, figures/
+docs/                model_spec.md, human_calibration.md, validation.md, figures/
 ```
 
 ## References

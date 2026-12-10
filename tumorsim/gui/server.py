@@ -1,6 +1,6 @@
 """Local web GUI: run, pause, step and reset a simulation from the browser.
 
-    python -m scripts.gui            # then open http://localhost:8765
+    tumorsim-gui            # then open http://localhost:8765
 
 Standard library only. The simulation advances in a worker thread; the page polls
 /api/state and posts commands to /api/control.
@@ -19,9 +19,11 @@ import numpy as np
 
 from .. import genotype
 from ..config import Config
+from ..geometry import VESSEL
 from ..simulation import Simulation
 
 STATIC = Path(__file__).parent / "static"
+STATIC_FILES = {"view3d.js": "text/javascript; charset=utf-8"}   # served by exact name only
 
 # tumour stage shown on the map (highest stage that applies)
 STAGES = ("not transformed", "other oncogenic driver", "APC⁻/⁻", "APC⁻/⁻ + KRAS*",
@@ -48,6 +50,7 @@ def _b64(arr: np.ndarray) -> str:
 
 @dataclass
 class Settings:
+    dim: int = 2                     # 2 = section, 3 = 3 × 3 crypt patch
     scenario: str = "fap"
     seed: int = 1
     mutation: bool = True
@@ -59,6 +62,7 @@ class Settings:
 
     def config(self) -> Config:
         cfg = Config()
+        cfg.geometry.dim = int(self.dim)
         cfg.mutation.scenario = self.scenario
         if not self.mutation:
             cfg.mutation.mu = 0.0
@@ -101,12 +105,12 @@ class Controller:
             self.running, self.status = False, "paused"
         elif action == "step":                       # one simulated day, then pause
             self.running = False
-            self.pending_hours += float(kw.get("hours", 24.0))
+            self.pending_hours += _hours(kw.get("hours", 24.0))
             self.status = "stepping"
         elif action == "reset":
             self.reset(**kw)
         elif action == "speed":
-            self.settings.hours_per_tick = float(kw.get("hours_per_tick", 2.0))
+            self.settings.hours_per_tick = _hours(kw.get("hours_per_tick", 2.0))
         else:
             raise ValueError(f"unknown action {action!r}")
 
@@ -134,14 +138,25 @@ class Controller:
     def static(self) -> dict:
         with self.lock:
             tissue = self.sim.tissue
-            return dict(ny=tissue.ny, nx=tissue.nx, dx=tissue.dx,
-                        types=_b64(tissue.types.astype(np.int8)),
-                        genes=list(genotype.GENES), stages=list(STAGES),
-                        scenarios=["sporadic", "fap", "lynch"],
-                        n_crypts=len(tissue.crypts), settings=self.settings.__dict__)
+            out = dict(ndim=tissue.ndim, shape=list(tissue.shape), dx=tissue.dx,
+                       ny=tissue.shape[0], nx=tissue.shape[-1],
+                       types=_b64(tissue.types.astype(np.int8)),
+                       surface_row=tissue.surface_row, base_row=tissue.base_row,
+                       genes=list(genotype.GENES), stages=list(STAGES),
+                       scenarios=["sporadic", "fap", "lynch"],
+                       n_crypts=len(tissue.crypts), settings=self.settings.__dict__,
+                       crypts_by_dim={2: Config().geometry.n_crypts,
+                                      3: Config().geometry.grid_crypts ** 2})
+            if tissue.ndim == 3:
+                out["capillaries"] = _b64(np.argwhere(tissue.types == VESSEL).astype(np.int16))
+                out["crypt_centres"] = [list(c.centre) for c in tissue.crypts]
+            return out
 
-    def state(self, since: int = 0) -> dict:
+    def state(self, since: int = 0, field: str = "o2", axis: str = "y",
+              index: int | None = None) -> dict:
         with self.lock:
+            if self.sim.tissue.ndim == 3:
+                return self._state_3d(since, field, axis, index)
             sim = self.sim
             pop, shape = sim.pop, sim.tissue.shape
             idx = pop.live()
@@ -188,6 +203,64 @@ class Controller:
                 series=delta, series_len=n, settings=self.settings.__dict__)
 
 
+    def _common(self, since: int) -> dict:
+        """Status, statistics, milestones and the new part of each time series."""
+        sim, pop = self.sim, self.sim.pop
+        idx = pop.live()
+        series = sim.recorder.series
+        n = len(series.get("t", []))
+        since = min(max(since, 0), n)
+        delta = {k: [_num(v) for v in series[k][since:]] for k in SERIES if k in series}
+        delta["cells"] = [int(np.sum(v)) for v in series["cells"][since:]]
+        delta["killed"] = [int(np.sum(a) + np.sum(b)) for a, b in
+                           zip(series["killed_by_T"][since:], series["killed_by_NK"][since:])]
+        return dict(
+            status=self.status, t=sim.t, day=sim.t / 24, wall_per_day=_num(self.wall_per_day),
+            stats=dict(cells=int(len(idx)), dysplastic=int(genotype.dysplastic(pop.alleles[idx]).sum()),
+                       off_layer_lumen=int(series["free_lumen"][-1]),
+                       stroma=int(series["free_stroma"][-1]),
+                       t_cells=int(series["t_cells"][-1]), nk_cells=int(series["nk_cells"][-1]),
+                       new_vessels=int(sim.vasc.new_vessels().sum()),
+                       killed=int(sim.counts["killed_by_T"].sum() + sim.counts["killed_by_NK"].sum())),
+            milestones={k: round(v / 24, 2) for k, v in sim.milestones.items()},
+            series=delta, series_len=n, settings=self.settings.__dict__)
+
+    def _state_3d(self, since: int, field: str, axis: str, index: int | None) -> dict:
+        """3D: cells as a sparse list, plus one slice of one field at the viewer's cut."""
+        sim, pop, tissue = self.sim, self.sim.pop, self.sim.tissue
+        idx = pop.live()
+        keys = genotype.genotype_key(pop.alleles[idx])
+        fields = {"o2": sim.micro.o2, "vegf": sim.vasc.vegf, "chemokine": sim.immune.chemokine}
+        grid = fields.get(field, sim.micro.o2)
+        n0, n1, n2 = tissue.shape
+        axis = axis if axis in ("x", "y", "depth") else "y"
+        axis_len = {"x": n2, "y": n1, "depth": n0}[axis]
+        index = axis_len // 2 if index is None else int(np.clip(index, 0, axis_len - 1))
+        plane = np.take(grid, index, axis={"depth": 0, "y": 1, "x": 2}[axis])
+        new = sim.vasc.new_vessels()
+        vpos = np.argwhere(new)
+        perf = sim.vasc.perfused(sim.t)[new]
+        out = self._common(since)
+        out.update(
+            cells=dict(pos=_b64(pop.pos[idx].astype(np.int16)), stage=_b64(stage_of(keys, pop.alleles[idx])),
+                       phase=_b64(pop.phase[idx].astype(np.int8)), key=_b64(keys.astype(np.int16)),
+                       tmb=_b64(pop.tmb[idx].astype(np.int32)),
+                       free=_b64((pop.slot[idx] < 0).astype(np.int8))),
+            vessels=dict(pos=_b64(vpos.astype(np.int16)), perfused=_b64(perf.astype(np.int8))),
+            immune=_b64(sim.immune.positions().astype(np.int16)),
+            slice=dict(field=field, axis=axis, index=index, rows=int(plane.shape[0]),
+                       cols=int(plane.shape[1]), values=_b64(plane.astype(np.float32))))
+        return out
+
+
+def _hours(v) -> float:
+    """A positive, finite number of simulated hours (NaN would stall the worker)."""
+    h = float(v)
+    if not (np.isfinite(h) and 0 < h <= 24 * 365):
+        raise ValueError(f"hours must be positive and finite, got {v!r}")
+    return h
+
+
 def _num(v):
     v = float(v)
     return None if np.isnan(v) else round(v, 4)
@@ -217,7 +290,13 @@ def make_handler(ctrl: Controller):
                 self._json(ctrl.static())
             elif path == "/api/state":
                 params = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
-                self._json(ctrl.state(int(params.get("since", 0))))
+                index = params.get("index")
+                self._json(ctrl.state(int(params.get("since", 0)), params.get("field", "o2"),
+                                      params.get("axis", "y"),
+                                      None if index in (None, "") else int(index)))
+            elif path.lstrip("/") in STATIC_FILES:
+                name = path.lstrip("/")
+                self._send(200, (STATIC / name).read_bytes(), STATIC_FILES[name])
             else:
                 self._send(404, b"not found", "text/plain")
 

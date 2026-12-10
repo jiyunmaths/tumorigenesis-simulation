@@ -21,7 +21,7 @@ def _add_free(sim, r, c, genes=("KRAS", "TP53")):
     alleles = genotype.wild_type(1)[0]
     for g in genes:
         alleles[G[g]] = True
-    i = sim.pop.add(r, c, 0, -1, ic.quiescent_state(1)[0], alleles, sim.t)
+    i = sim.pop.add((r, c), 0, -1, ic.quiescent_state(1)[0], alleles, sim.t)
     sim.grid[r, c] = i
     return i
 
@@ -74,8 +74,7 @@ def test_new_tips_respect_lateral_inhibition():
     nx, spacing = sim.tissue.nx, sim.cfg.angiogenesis.min_tip_spacing
     for a in range(len(tips)):
         for b in range(a + 1, len(tips)):
-            dc = abs(tips[a].c - tips[b].c)
-            assert max(abs(tips[a].r - tips[b].r), min(dc, nx - dc)) >= spacing
+            assert sim.tissue.chebyshev(tips[a].site, tips[b].site) >= spacing
 
 
 def test_segments_carry_blood_only_after_maturation_and_raise_oxygen():
@@ -145,6 +144,6 @@ def test_tip_still_joins_a_different_vessel():
     v.laid_at[r0, 2:5] = -100.0                             # parent segment
     v.laid_at[r0 - 4, 2:12] = -100.0                        # another vessel above
     from tumorsim.vasculature import Tip
-    tip = Tip(r0 - 3, 3, 0.0, np.zeros(2), {(r0 - 3, 3)},
-              parent=v._parent_segment(r0, 3, v.any_vessel()))
+    tip = Tip((r0 - 3, 3), 0.0, np.zeros(2), {(r0 - 3, 3)},
+              parent=v._parent_segment((r0, 3), v.any_vessel()))
     assert not v._move(tip, sim) and v.n_anastomoses == 1
